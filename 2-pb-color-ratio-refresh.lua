@@ -10,15 +10,46 @@ end
 
 local ffi = require("ffi")
 local inkview = ffi.load("inkview")
-require("ffi/inkview_h")
+local _ = require("ffi/inkview_h")
 
 local min = math.min
 local uint8pt_rodata = ffi.typeof("const uint8_t*")
+local uint8_arr = ffi.typeof("uint8_t[?]")
 
 local COLOR_BLOCK_SIZE = 32
 local COLOR_HQ_MIN_RATIO = 0.075
 
 local Screen = Device.screen
+if not Screen then
+    return
+end
+
+-- Do not assume color on the panel before the first page is analyzed
+Screen.panel_has_color = false
+
+-- Reusable raw buffer for fast (~2 ms) saturation save/restore via ffi.copy,
+-- replacing stock saveCurrentBB/restoreFromSavedBB (per-pixel blitDefault + malloc churn).
+local saved_buf = nil
+local saved_buf_size = 0
+
+local function _saveRawFB(fb)
+    local size = tonumber(fb.fb_size) or 0
+    if size <= 0 or fb.data == nil then
+        return false
+    end
+    if saved_buf_size ~= size then
+        saved_buf = uint8_arr(size)
+        saved_buf_size = size
+    end
+    ffi.copy(saved_buf, fb.data, size)
+    return true
+end
+
+local function _restoreRawFB(fb)
+    if saved_buf and saved_buf_size > 0 and fb.data ~= nil then
+        ffi.copy(fb.data, saved_buf, saved_buf_size)
+    end
+end
 
 local function _getPhysicalRect(fb, x, y, w, h)
     local bb = fb.full_bb or fb.bb
@@ -114,8 +145,12 @@ local function _updatePartial(fb, x, y, w, h, dither)
     fb.debug("refresh: inkview partial", x, y, w, h, dither)
 
     local use_hq, has_any_color = _shouldUseColorRefresh(fb, x, y, w, h, false)
+    local saved = false
     if has_any_color then
-        fb:saveCurrentBB()
+        saved = _saveRawFB(fb)
+        if not saved then
+            fb:saveCurrentBB()
+        end
         _adjustAreaColours(fb)
     end
     if use_hq then
@@ -124,7 +159,11 @@ local function _updatePartial(fb, x, y, w, h, dither)
         inkview.PartialUpdate(x, y, w, h)
     end
     if has_any_color then
-        fb:restoreFromSavedBB()
+        if saved then
+            _restoreRawFB(fb)
+        else
+            fb:restoreFromSavedBB()
+        end
     end
 end
 
@@ -135,18 +174,43 @@ local function _updateFull(fb, x, y, w, h, dither)
         fb, 0, 0, fb._vinfo.width, fb._vinfo.height, true
     )
     if use_hq then
+        local saved = false
         if has_any_color then
-            fb:saveCurrentBB()
+            saved = _saveRawFB(fb)
+            if not saved then
+                fb:saveCurrentBB()
+            end
             _adjustAreaColours(fb)
         end
         inkview.FullUpdateHQ()
         if has_any_color then
-            fb:restoreFromSavedBB()
+            if saved then
+                _restoreRawFB(fb)
+            else
+                fb:restoreFromSavedBB()
+            end
         end
         return
     end
 
     inkview.FullUpdate()
+end
+
+-- Preserve PR #2634 protection: firmware epdc_neon_* clobbers d8-d15 across screen updates
+local function _probeNeonSymbol(hwconfig)
+    return hwconfig.epdc_neon_0_step
+end
+
+local function _hasNeonEpdc()
+    local ok, hwconfig = pcall(ffi.load, "hwconfig")
+    if not ok then return false end
+    pcall(ffi.cdef, "void epdc_neon_0_step(void);")
+    return (pcall(_probeNeonSymbol, hwconfig))
+end
+
+if jit and jit.off and _hasNeonEpdc() then
+    jit.off(_updatePartial)
+    jit.off(_updateFull)
 end
 
 function Screen:refreshPartialImp(x, y, w, h, dither)
