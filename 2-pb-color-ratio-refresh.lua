@@ -10,10 +10,8 @@ end
 
 local ffi = require("ffi")
 local inkview = ffi.load("inkview")
-local _posix_h = require("ffi/posix_h")
 local _inkview_h = require("ffi/inkview_h")
 
-local C = ffi.C
 local min = math.min
 local uint8pt_rodata = ffi.typeof("const uint8_t*")
 
@@ -25,43 +23,13 @@ if not Screen then
     return
 end
 
-local saved_fb = nil
-local saved_fb_size = 0
-
-local function _freeSavedFB()
-    if saved_fb ~= nil then
-        ffi.gc(saved_fb, nil)
-        C.free(saved_fb)
-        saved_fb = nil
-        saved_fb_size = 0
+local function _restoreRawBB(dst_bb, saved_bb)
+    if dst_bb.stride == saved_bb.stride and dst_bb.h == saved_bb.h then
+        ffi.copy(dst_bb.data, saved_bb.data, dst_bb.stride * dst_bb.h)
+    else
+        dst_bb:blitFullFrom(saved_bb)
     end
-end
-
-local function _saveRawFB(fb)
-    local size = tonumber(fb.fb_size) or 0
-    local area_size = (tonumber(fb._finfo.line_length) or 0) * (tonumber(fb._vinfo.height) or 0)
-    if size <= 0 or area_size <= 0 or size < area_size or fb.data == nil then
-        return false
-    end
-    if saved_fb == nil or saved_fb_size ~= size then
-        _freeSavedFB()
-        local buf = C.malloc(size)
-        if buf == nil then
-            return false
-        end
-        saved_fb = ffi.gc(buf, C.free)
-        saved_fb_size = size
-    end
-    ffi.copy(saved_fb, fb.data, size)
-    return true
-end
-
-local function _restoreRawFB(fb)
-    if saved_fb ~= nil and saved_fb_size > 0 and fb.data ~= nil then
-        if tonumber(fb.fb_size) == saved_fb_size then
-            ffi.copy(fb.data, saved_fb, saved_fb_size)
-        end
-    end
+    saved_bb:free()
 end
 
 local function _getPhysicalRect(fb, x, y, w, h)
@@ -131,7 +99,7 @@ end
 local function _shouldUseColorRefresh(fb, px, py, pw, ph, is_full)
     local bb = fb.full_bb or fb.bb
     local has_any_color, has_hq_color = _analyzeColorInPhysicalRect(bb, px, py, pw, ph)
-    local is_page_sized = is_full or (pw * ph * 2) >= (fb._vinfo.width * fb._vinfo.height)
+    local is_page_sized = is_full or (pw * ph * 2) >= (bb.w * bb.h)
 
     local use_hq = fb.panel_has_color or (is_full and has_any_color or has_hq_color)
 
@@ -158,40 +126,38 @@ local function _updatePartial(fb, x, y, w, h, dither)
     fb.debug("refresh: inkview partial", x, y, w, h, dither)
 
     local use_hq, has_any_color = _shouldUseColorRefresh(fb, x, y, w, h, false)
-    local saved = false
+    local full_bb, saved_bb
     if has_any_color then
-        saved = _saveRawFB(fb)
-        if saved then
-            _adjustAreaColours(fb)
-        end
+        full_bb = fb.full_bb or fb.bb
+        saved_bb = full_bb:copy()
+        _adjustAreaColours(fb)
     end
     if use_hq then
         inkview.PartialUpdateHQ(x, y, w, h)
     else
         inkview.PartialUpdate(x, y, w, h)
     end
-    if saved then
-        _restoreRawFB(fb)
+    if saved_bb then
+        _restoreRawBB(full_bb, saved_bb)
     end
 end
 
 local function _updateFull(fb, x, y, w, h, dither)
     fb.debug("refresh: inkview full", x, y, w, h, dither)
 
+    local full_bb = fb.full_bb or fb.bb
     local use_hq, has_any_color = _shouldUseColorRefresh(
-        fb, 0, 0, fb._vinfo.width, fb._vinfo.height, true
+        fb, 0, 0, full_bb.w, full_bb.h, true
     )
     if use_hq then
-        local saved = false
+        local saved_bb
         if has_any_color then
-            saved = _saveRawFB(fb)
-            if saved then
-                _adjustAreaColours(fb)
-            end
+            saved_bb = full_bb:copy()
+            _adjustAreaColours(fb)
         end
         inkview.FullUpdateHQ()
-        if saved then
-            _restoreRawFB(fb)
+        if saved_bb then
+            _restoreRawBB(full_bb, saved_bb)
         end
         return
     end
@@ -234,12 +200,4 @@ end
 
 function Screen:refreshFullImp(x, y, w, h, dither)
     _updateFull(self, x, y, w, h, dither)
-end
-
-local orig_close = Screen.close
-function Screen:close(reinit)
-    _freeSavedFB()
-    if orig_close then
-        return orig_close(self, reinit)
-    end
 end
