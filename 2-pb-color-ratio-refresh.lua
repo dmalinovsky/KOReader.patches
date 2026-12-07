@@ -10,11 +10,12 @@ end
 
 local ffi = require("ffi")
 local inkview = ffi.load("inkview")
-local _ = require("ffi/inkview_h")
+local _posix_h = require("ffi/posix_h")
+local _inkview_h = require("ffi/inkview_h")
 
+local C = ffi.C
 local min = math.min
 local uint8pt_rodata = ffi.typeof("const uint8_t*")
-local uint8_arr = ffi.typeof("uint8_t[?]")
 
 local COLOR_BLOCK_SIZE = 32
 local COLOR_HQ_MIN_RATIO = 0.075
@@ -24,30 +25,42 @@ if not Screen then
     return
 end
 
--- Do not assume color on the panel before the first page is analyzed
-Screen.panel_has_color = false
+local saved_fb = nil
+local saved_fb_size = 0
 
--- Reusable raw buffer for fast (~2 ms) saturation save/restore via ffi.copy,
--- replacing stock saveCurrentBB/restoreFromSavedBB (per-pixel blitDefault + malloc churn).
-local saved_buf = nil
-local saved_buf_size = 0
+local function _freeSavedFB()
+    if saved_fb ~= nil then
+        ffi.gc(saved_fb, nil)
+        C.free(saved_fb)
+        saved_fb = nil
+        saved_fb_size = 0
+    end
+end
 
 local function _saveRawFB(fb)
     local size = tonumber(fb.fb_size) or 0
-    if size <= 0 or fb.data == nil then
+    local area_size = (tonumber(fb._finfo.line_length) or 0) * (tonumber(fb._vinfo.height) or 0)
+    if size <= 0 or area_size <= 0 or size < area_size or fb.data == nil then
         return false
     end
-    if saved_buf_size ~= size then
-        saved_buf = uint8_arr(size)
-        saved_buf_size = size
+    if saved_fb == nil or saved_fb_size ~= size then
+        _freeSavedFB()
+        local buf = C.malloc(size)
+        if buf == nil then
+            return false
+        end
+        saved_fb = ffi.gc(buf, C.free)
+        saved_fb_size = size
     end
-    ffi.copy(saved_buf, fb.data, size)
+    ffi.copy(saved_fb, fb.data, size)
     return true
 end
 
 local function _restoreRawFB(fb)
-    if saved_buf and saved_buf_size > 0 and fb.data ~= nil then
-        ffi.copy(fb.data, saved_buf, saved_buf_size)
+    if saved_fb ~= nil and saved_fb_size > 0 and fb.data ~= nil then
+        if tonumber(fb.fb_size) == saved_fb_size then
+            ffi.copy(fb.data, saved_fb, saved_fb_size)
+        end
     end
 end
 
@@ -148,22 +161,17 @@ local function _updatePartial(fb, x, y, w, h, dither)
     local saved = false
     if has_any_color then
         saved = _saveRawFB(fb)
-        if not saved then
-            fb:saveCurrentBB()
+        if saved then
+            _adjustAreaColours(fb)
         end
-        _adjustAreaColours(fb)
     end
     if use_hq then
         inkview.PartialUpdateHQ(x, y, w, h)
     else
         inkview.PartialUpdate(x, y, w, h)
     end
-    if has_any_color then
-        if saved then
-            _restoreRawFB(fb)
-        else
-            fb:restoreFromSavedBB()
-        end
+    if saved then
+        _restoreRawFB(fb)
     end
 end
 
@@ -177,18 +185,13 @@ local function _updateFull(fb, x, y, w, h, dither)
         local saved = false
         if has_any_color then
             saved = _saveRawFB(fb)
-            if not saved then
-                fb:saveCurrentBB()
+            if saved then
+                _adjustAreaColours(fb)
             end
-            _adjustAreaColours(fb)
         end
         inkview.FullUpdateHQ()
-        if has_any_color then
-            if saved then
-                _restoreRawFB(fb)
-            else
-                fb:restoreFromSavedBB()
-            end
+        if saved then
+            _restoreRawFB(fb)
         end
         return
     end
@@ -231,4 +234,12 @@ end
 
 function Screen:refreshFullImp(x, y, w, h, dither)
     _updateFull(self, x, y, w, h, dither)
+end
+
+local orig_close = Screen.close
+function Screen:close(reinit)
+    _freeSavedFB()
+    if orig_close then
+        return orig_close(self, reinit)
+    end
 end
