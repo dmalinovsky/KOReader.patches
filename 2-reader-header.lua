@@ -1217,9 +1217,11 @@ function ReaderMenu:setUpdateItemTable()
         }
     end
 
-    table.insert(menu_order.setting, "----------------------------")
-    table.insert(menu_order.setting, "header_toggle")
-    table.insert(menu_order.setting, "header_settings")
+    if not hasItem(menu_order.setting, "header_toggle") then
+        table.insert(menu_order.setting, "----------------------------")
+        table.insert(menu_order.setting, "header_toggle")
+        table.insert(menu_order.setting, "header_settings")
+    end
 
     self.menu_items.header_toggle = {
         text = _("Show header"),
