@@ -21,6 +21,10 @@ This patch adds block-ratio HQ color threshold for PocketBook Color devices, so 
 
 This patch handles frontlight toggle event via Pocketbook hardware button, updating KOReader status bar. This change is using hardcoded sysfs paths for Pocketbook Inkpad Color 3.
 
+## [2-reader-header.lua](2-reader-header.lua)
+
+Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned).
+
 ## [2-reload-book-on-hyphen-change.lua](2-reload-book-on-hyphen-change.lua)
 
 This patch reloads current book after making user hyphenation change. It's useful for FB2 book format mostly, since ePubs handle user hyphenation changes gracefully. 
@@ -30,7 +34,3 @@ See https://github.com/koreader/koreader/issues/13462 for more details.
 ## [2-skip-repaints.lua](2-skip-repaints.lua)
 
 This patch skips initial blank screen. It's useful if you have current page screenshot loading during Pocketbook bootup.
-
-## [deprecated-2-logical-page-count.lua](deprecated-2-logical-page-count.lua)
-
-This patch builds logical page count. It was superseded by koreader/koreader#14405.
