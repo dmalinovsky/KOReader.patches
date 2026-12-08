@@ -30,7 +30,3 @@ Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned).
 This patch reloads current book after making user hyphenation change. It's useful for FB2 book format mostly, since ePubs handle user hyphenation changes gracefully. 
 
 See https://github.com/koreader/koreader/issues/13462 for more details.
-
-## [2-skip-repaints.lua](2-skip-repaints.lua)
-
-This patch skips initial blank screen. It's useful if you have current page screenshot loading during Pocketbook bootup.
