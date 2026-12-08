@@ -7,7 +7,7 @@ local logger = require("logger")
 local last_key_code = 0
 local last_key_time = 0
 
-Device.input:registerEventAdjustHook(function(this, ev)
+local function filterStickyKeys(this, ev)
     if ev.type == C.EV_KEY and ev.value == 1 then -- KEY_PRESS = 1
         local now = time.now()
         local time_diff = time.to_ms(now - last_key_time)
@@ -19,4 +19,6 @@ Device.input:registerEventAdjustHook(function(this, ev)
             last_key_time = now
         end
     end
-end)
+end
+
+Device.input:registerEventAdjustHook(filterStickyKeys)
