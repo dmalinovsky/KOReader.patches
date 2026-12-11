@@ -17,9 +17,16 @@ This patch adds a new context menu item to open the selected text as an URL in t
 
 This patch adds block-ratio HQ color threshold for PocketBook Color devices, so the HQ update is called only when there's enough color content on the screen (7.5% by default, copying KOReader image detection algorithm).
 
+## [2-pb-frontlight-sync.lua](2-pb-frontlight-sync.lua)
+
+This patch handles frontlight toggle event via Pocketbook hardware button, updating KOReader status bar. This version is using Pocketbook's inview library, unlike the next one.
+
 ## [2-pb-frontlight-sysfs.lua](2-pb-frontlight-sysfs.lua)
 
 This patch handles frontlight toggle event via Pocketbook hardware button, updating KOReader status bar. This change is using hardcoded sysfs paths for Pocketbook Inkpad Color 3.
+
+## [2-pb-keep-boot-page.lua](2-pb-keep-boot-page.lua)
+Keep previous page snapshot while opening KOReader. This only happens during restart to play nicely with Boot Logo feature from https://github.com/ckilb/pocketbooksync.koplugin.
 
 ## [2-reader-header.lua](2-reader-header.lua)
 
