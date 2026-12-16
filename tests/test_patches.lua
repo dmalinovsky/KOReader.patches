@@ -1,0 +1,484 @@
+local ffi = require("ffi")
+local mocks = require("tests.mocks")
+
+local M = {}
+
+local function origAnalyzeColor(bb, px, py, pw, ph)
+    if not bb or pw <= 0 or ph <= 0 then
+        return false, false
+    end
+    local bpp = bb:getBytesPerPixel()
+    if bpp ~= 3 and bpp ~= 4 then
+        return false, false
+    end
+    local base = ffi.cast("const uint8_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local threshold_area = (pw * ph) * 0.075
+    local color_area = 0
+    local has_any_color = false
+    local step_x = bpp * 2
+    local step_y = stride * 2
+    local x_limit = px + pw
+    local y_limit = py + ph
+    local min = math.min
+
+    for by = py, y_limit - 1, 32 do
+        local bh = min(32, y_limit - by)
+        for bx = px, x_limit - 1, 32 do
+            local bw = min(32, x_limit - bx)
+            local row_start = by * stride + bx * bpp
+            local row_span = (bw - 1) * bpp
+            local toggle = bw > 1 and bpp or 0
+            local shift = 0
+            local block_has_color = false
+
+            for _ = 1, bh, 2 do
+                for idx = row_start + shift, row_start + row_span, step_x do
+                    local r = base[idx]
+                    if r ~= base[idx + 1] or r ~= base[idx + 2] then
+                        block_has_color = true
+                        break
+                    end
+                end
+                if block_has_color then
+                    break
+                end
+                shift = toggle - shift
+                row_start = row_start + step_y
+            end
+
+            if block_has_color then
+                has_any_color = true
+                color_area = color_area + bw * bh
+                if color_area >= threshold_area then
+                    return true, true
+                end
+            end
+        end
+    end
+    return has_any_color, false
+end
+
+function M.run()
+    local passed = 0
+    local function check(cond, msg)
+        if not cond then
+            error("TEST FAIL: " .. msg, 2)
+        end
+        passed = passed + 1
+    end
+
+    -- 1. 2-pb-frontlight-sync.lua
+    do
+        local state = mocks.reset()
+        local Device = require("device")
+        local powerd = Device:getPowerDevice()
+        mocks.loadPatch("2-pb-frontlight-sync.lua")
+
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "frontlight-sync must keep 2.0s poll interval")
+        check(powerd.is_fl_on == true, "initial is_fl_on synced")
+
+        -- Hardware frontlight toggle off -> detected on next 2.0s poll without re-entering wrapper
+        state.inkview_state.fl_enabled = 0
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == 1, "poll detects frontlight off and calls orig_stateChanged once")
+        check(powerd.is_fl_on == false, "powerd.is_fl_on updated to false")
+
+        -- Hardware frontlight toggle on
+        state.inkview_state.fl_enabled = 1
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == 2, "poll detects frontlight on")
+
+        -- Intensity/warmth changes alone should not trigger frontlight-sync broadcasts
+        state.inkview_state.fl_state = 85
+        state.inkview_state.fl_color = 60
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == 2, "poll ignores intensity/warmth changes when on/off unchanged")
+
+        -- Inactive / keylocked skips polling
+        state.inkview_state.task_active = 0
+        state.inkview_state.fl_enabled = 0
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == 2, "poll skipped while task inactive")
+        state.inkview_state.task_active = 1
+        state.inkview_state.keylock = 1
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == 2, "poll skipped while keylocked")
+
+        -- Suspend stops polling; Resume syncs BEFORE broadcasting Resume
+        state.inkview_state.keylock = 0
+        powerd:beforeSuspend()
+        check(#state.tasks == 0, "beforeSuspend unschedules pollFrontlight")
+        mocks.advanceTime(10.0)
+        check(state.counts.state_changed == 2, "no poll fires while suspended")
+
+        local resume_saw_on = nil
+        table.insert(state.listeners, {
+            onResume = function()
+                resume_saw_on = powerd.is_fl_on
+            end,
+        })
+        state.inkview_state.fl_enabled = 1
+        powerd:afterResume()
+        check(resume_saw_on == true, "afterResume syncs frontlight state before broadcasting Resume")
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "afterResume re-arms 2.0s poll")
+        local before_poll_sc = state.counts.state_changed
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == before_poll_sc, "no duplicate stateChanged after resume resync")
+    end
+
+    -- 2. 2-pb-color-ratio-refresh.lua
+    do
+        for _, bpp in ipairs({ 4, 3 }) do
+            local state = mocks.reset({ bpp = bpp, w = 260, h = 260, use_viewport = false })
+            local Device = require("device")
+            local Screen = Device.screen
+            mocks.loadPatch("2-pb-color-ratio-refresh.lua")
+
+            local cases = {
+                { name = "bw_full", px = 0, py = 0, pw = 260, ph = 260, pts = {} },
+                { name = "single_px", px = 0, py = 0, pw = 260, ph = 260, pts = { { 10, 10 } } },
+                { name = "rem1_even_row", px = 0, py = 0, pw = 33, ph = 32, pts = { { 32, 0 } } },
+                { name = "rem1_odd_row", px = 0, py = 0, pw = 33, ph = 32, pts = { { 32, 2 } } },
+                { name = "pw1_odd_row", px = 5, py = 7, pw = 1, ph = 10, pts = { { 5, 9 } } },
+                { name = "below_thresh", px = 0, py = 0, pw = 128, ph = 128, pts = { { 0, 0 } } },
+                { name = "above_thresh", px = 0, py = 0, pw = 128, ph = 128, pts = { { 0, 0 }, { 32, 0 } } },
+                { name = "subrect_offset", px = 17, py = 19, pw = 97, ph = 97, pts = { { 17 + 96, 19 + 4 } } },
+            }
+
+            for _, c in ipairs(cases) do
+                ffi.fill(Screen.bb.data, Screen.bb.stride * Screen.bb.h, 0xCC)
+                for _, pt in ipairs(c.pts) do
+                    mocks.setPixelRGB(Screen.bb, pt[1], pt[2], 250, 10, 10)
+                end
+
+                local exp_any, exp_hq = origAnalyzeColor(Screen.bb, c.px, c.py, c.pw, c.ph)
+                Screen.panel_has_color = false
+                state.inkview_calls = {}
+                Screen:refreshPartialImp(c.px, c.py, c.pw, c.ph, false)
+
+                local saw_adjust, saw_hq = false, false
+                for _, call in ipairs(state.inkview_calls) do
+                    if call.fn == "adjustAreaDefault" then saw_adjust = true end
+                    if call.fn == "PartialUpdateHQ" then saw_hq = true end
+                end
+                check(saw_adjust == exp_any, string.format("bpp=%d case=%s has_any_color mismatch", bpp, c.name))
+                check(saw_hq == exp_hq, string.format("bpp=%d case=%s has_hq_color mismatch", bpp, c.name))
+
+                -- Verify adjustAreaDefault buffer mutations were cleanly restored
+                local raw_p = ffi.cast("uint8_t*", Screen.bb.data)
+                if not (#c.pts > 0 and c.pts[1][1] == 0 and c.pts[1][2] == 0) then
+                    check(raw_p[0] == 0xCC, string.format("bpp=%d case=%s raw fb not restored", bpp, c.name))
+                else
+                    check(raw_p[0] == 250, string.format("bpp=%d case=%s colored pixel 0 not restored", bpp, c.name))
+                end
+            end
+
+            -- Verify early exit does not leak stale tile_hit_buf bits into a subsequent smaller scan
+            ffi.fill(Screen.bb.data, Screen.bb.stride * Screen.bb.h, 0xCC)
+            mocks.setPixelRGB(Screen.bb, 0, 0, 250, 10, 10)
+            mocks.setPixelRGB(Screen.bb, 32, 0, 250, 10, 10)
+            Screen.panel_has_color = false
+            Screen:refreshPartialImp(0, 0, 128, 128, false) -- triggers early return true, true
+            ffi.fill(Screen.bb.data, Screen.bb.stride * Screen.bb.h, 0xCC)
+            mocks.setPixelRGB(Screen.bb, 64, 0, 250, 10, 10) -- 1 tile of 16 (< 7.5%)
+            Screen.panel_has_color = false
+            state.inkview_calls = {}
+            Screen:refreshPartialImp(0, 0, 128, 128, false)
+            local hq_after_early = false
+            for _, call in ipairs(state.inkview_calls) do
+                if call.fn == "PartialUpdateHQ" then hq_after_early = true end
+            end
+            check(hq_after_early == false, string.format("bpp=%d early-exit tile buffer cleared cleanly", bpp))
+
+            -- Verify reusable C scratch buffer avoids full_bb:copy() allocations and survives suspend/close/quit cleanup
+            local bb_copies_before = state.counts.bb_copy
+            mocks.setPixelRGB(Screen.bb, 10, 10, 200, 10, 10)
+            Screen:refreshPartialImp(0, 0, 100, 100, false)
+            Screen:refreshFullImp(0, 0, 260, 260, false)
+            check(state.counts.bb_copy == bb_copies_before, "reusable C scratch buffer avoids full_bb:copy()")
+
+            Device:getPowerDevice():beforeSuspend()
+            Screen:refreshPartialImp(0, 0, 100, 100, false)
+            Screen:close()
+            Screen:refreshPartialImp(0, 0, 100, 100, false)
+            require("ui/uimanager"):quit()
+            check(state.counts.before_suspend >= 1 and state.counts.screen_close >= 1 and state.counts.uimanager_quit >= 1,
+                "cleanup hooks preserve original methods")
+        end
+
+        -- Verify NEON epdc jit.off protects _adjustAreaColours, _updatePartial, _updateFull
+        mocks.reset()
+        local orig_ffi_load = ffi.load
+        local orig_jit_off = jit.off
+        local disabled_fns = {}
+        ffi.load = function(name)
+            if name == "hwconfig" then
+                return { epdc_neon_0_step = function() end }
+            end
+            return orig_ffi_load(name)
+        end
+        jit.off = function(fn)
+            table.insert(disabled_fns, fn)
+        end
+        local ok_neon, err_neon = pcall(mocks.loadPatch, "2-pb-color-ratio-refresh.lua")
+        ffi.load = orig_ffi_load
+        jit.off = orig_jit_off
+        check(ok_neon, "NEON epdc patch load failed: " .. tostring(err_neon))
+        check(#disabled_fns == 3, "expected 3 functions marked jit.off for NEON EPDC, got " .. #disabled_fns)
+    end
+
+    -- 3. 2-reader-header.lua + integration with 2-pb-frontlight-sync.lua
+    do
+        local state = mocks.reset({
+            scale_factor = 2,
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "title", "spacer", "mem_usage", "frontlight", "percentage" },
+                    show_progress_bar = true,
+                    progress_bar_height = 6,
+                    follow_book_margins = true,
+                    title_max_width = 10,
+                    progress_bar_read_color = "#3aF",
+                    progress_bar_unread_color = "#BDBDBD",
+                    progress_bar_marker_color = "#111",
+                },
+            },
+        })
+        -- Provide minimal /proc/self/statm compatibility check (exists on Linux, fallback if needed)
+        mocks.loadPatch("2-pb-frontlight-sync.lua")
+        mocks.loadPatch("2-reader-header.lua")
+
+        local ReaderView = require("apps/reader/modules/readerview")
+        local ReaderMenu = require("apps/reader/modules/readermenu")
+        local UIManager = require("ui/uimanager")
+
+        local view = ReaderView:new{
+            state = { page = 12 },
+            dialog = {},
+            document = {
+                getPageMargins = function() return { left = 40, right = 12 } end,
+            },
+            ui = {
+                dialog = nil,
+                doc_props = { display_title = "Мир абвгдежз Р long title suffix", authors = "Author One\nAuthor Two\nAuthor Three" },
+                doc_settings = { data = { doc_pages = 5 } }, -- intentionally stale (< 12)
+                document = {
+                    getPageCount = function() return 100 end,
+                    getToc = function()
+                        state.counts.get_toc = state.counts.get_toc + 1
+                        return { { depth = 1, page = 10 }, { depth = 1, page = 50 } }
+                    end,
+                },
+                toc = {
+                    getChapterPagesDone = function() return 20 end,
+                    getChapterPageCount = function() return 10 end,
+                    getChapterPagesLeft = function() return 0 end,
+                    getTocTitleByPage = function() return "Ch 1" end,
+                },
+                view = {
+                    footer = { pageno = 12, pages = 100, percent_finished = 0.12 },
+                },
+            },
+        }
+        view.ui.dialog = view.dialog
+        table.insert(state.listeners, view)
+
+        -- Paint once and verify all header fixes
+        view:paintTo(nil, 0, 0)
+
+        -- Check #RGB expansion -> fillcolor r=0x33, g=0xaa, b=0xFF, bordercolor r=0x11
+        check(#state.painted_pbs == 1, "progress bar painted once")
+        local pb = state.painted_pbs[1]
+        check(pb.fillcolor.r == 0x33 and pb.fillcolor.g == 0xaa and pb.fillcolor.b == 0xFF,
+            "#RGB hex color expanded to #RRGGBB")
+        check(pb.bordercolor.r == 0x11, "#111 marker color expanded")
+        -- Check asymmetric book margins (left=40, right=12, width=1398 -> pb.x=40, pb.w=1346)
+        check(pb.x == 40 and pb.w == 1346, "progress bar respects asymmetric book margins")
+        check(state.painted_texts[1].x == 40, "left text starts at asymmetric left_margin=40")
+        local last_txt = state.painted_texts[#state.painted_texts]
+        check(last_txt.x + last_txt.w == 1398 - 12, "right text ends cleanly at right_margin=12")
+        -- Check scaled pb height reflected in last_h (6 * scale 2 = 12)
+        local expected_h = 2 + state.painted_texts[1].h + 2 + 12
+        check(pb.h == 12 and view._header_cache.last_h == expected_h, "total_h uses scaled pb height")
+        -- Check UTF-8 truncation did NOT corrupt Cyrillic Р (D0 A0)
+        local title_painted = state.painted_texts[1].text
+        check(title_painted:find("Р…", 1, true) ~= nil, "UTF-8 Cyrillic Р preserved cleanly before ellipsis")
+        -- Check authoritative page count (12 / 100 -> 12%, not stale 5 -> 240%)
+        check(last_txt.text:find("(12%)", 1, true) ~= nil, "authoritative page count used for percentage")
+        -- Check mem_usage icon
+        check(last_txt.text:find("\u{00A0}", 1, true) ~= nil and last_txt.text:find("MiB", 1, true) ~= nil,
+            "mem_usage includes icon by default")
+
+        -- Verify fitText slot caching: 9 more identical paints allocate 0 new TextWidgets!
+        local new_after_first = state.counts.text_new
+        for _ = 1, 9 do
+            view:paintTo(nil, 0, 0)
+        end
+        check(state.counts.text_new == new_after_first, "unchanged header paints reuse cached TextWidgets (0 allocations)")
+
+        -- Recursive paintTo only draws header once
+        local pb_before_rec = state.counts.pb_paint
+        ReaderView.recurse_once = true
+        view:paintTo(nil, 0, 0)
+        check(state.counts.pb_paint == pb_before_rec + 1, "recursive paintTo paints header only once")
+
+        -- Cross-patch test: hardware frontlight toggle via 2-pb-frontlight-sync triggers narrow dirty repaint
+        state.dirty_calls = {}
+        state.inkview_state.fl_enabled = 0
+        mocks.advanceTime(2.0)
+        check(#state.dirty_calls == 1 and state.dirty_calls[1].region ~= nil,
+            "frontlight-sync triggers narrow header-strip setDirty in 2-reader-header")
+        check(state.dirty_calls[1].region.h == expected_h, "dirty region height matches header last_h")
+
+        state.painted_texts = {}
+        view:paintTo(nil, 0, 0)
+        check(state.painted_texts[#state.painted_texts].text:find("☼Off", 1, true) ~= nil,
+            "repainted header shows updated frontlight Off state")
+
+        -- Check author menu has NO dead Hide icon toggle
+        local menu = ReaderMenu:new{ menu_items = {}, view = view }
+        menu:setUpdateItemTable()
+        local header_items_sub = menu.menu_items.header_settings.sub_item_table[1].sub_item_table
+        local author_entry
+        for _, it in ipairs(header_items_sub) do
+            if it.text == "Book author" then author_entry = it break end
+        end
+        check(author_entry ~= nil and #author_entry.sub_item_table == 2,
+            "author submenu has exactly Enable/disable and Max authors (no dead Hide icon)")
+
+        -- Check onCloseWidget frees cached widgets
+        view:onCloseWidget()
+        check(view._header_cache == nil and state.counts.pb_free >= 1 and state.counts.text_free == state.counts.text_new,
+            "onCloseWidget frees all cached TextWidgets and ProgressWidget")
+    end
+
+    -- 4. 2-disable-sticky-keys.lua
+    do
+        local state = mocks.reset()
+        local Device = require("device")
+        mocks.loadPatch("2-disable-sticky-keys.lua")
+
+        local ev1 = { type = 1, code = -25, value = 1 }
+        Device.input:runAdjustHooks(ev1)
+        check(ev1.value == 1, "first key press allowed")
+
+        mocks.advanceTime(0.2)
+        local ev2 = { type = 1, code = -25, value = 1 }
+        Device.input:runAdjustHooks(ev2)
+        check(ev2.value == -1, "sticky duplicate press within 500ms suppressed")
+
+        local ev2_rep = { type = 1, code = -25, value = 2 }
+        Device.input:runAdjustHooks(ev2_rep)
+        check(ev2_rep.value == -1, "paired repeat of suppressed press suppressed")
+
+        local ev2_rel = { type = 1, code = -25, value = 0 }
+        Device.input:runAdjustHooks(ev2_rel)
+        check(ev2_rel.value == -1, "paired release of suppressed press suppressed")
+
+        mocks.advanceTime(0.6)
+        local ev3 = { type = 1, code = -25, value = 1 }
+        Device.input:runAdjustHooks(ev3)
+        check(ev3.value == 1, "press after >500ms allowed")
+
+        local touch1 = { type = 1, code = 0x14a, value = 1 }
+        local touch2 = { type = 1, code = 0x14a, value = 1 }
+        Device.input:runAdjustHooks(touch1)
+        Device.input:runAdjustHooks(touch2)
+        check(touch2.value == 1, "BTN_TOUCH >= 0x140 never suppressed")
+    end
+
+    -- 5. 2-open-url.lua
+    do
+        local state = mocks.reset()
+        local ReaderHighlight = require("apps/reader/modules/readerhighlight")
+        mocks.loadPatch("2-open-url.lua")
+
+        local hl = {
+            _highlight_buttons = {},
+            onClose = function() end,
+        }
+        function hl:addToHighlightDialog(k, fn) self._highlight_buttons[k] = fn end
+        ReaderHighlight.init(hl)
+
+        local btn_fn = hl._highlight_buttons["08_open_url"]
+        check(btn_fn ~= nil, "08_open_url button registered")
+
+        -- Nil selected_text safe
+        hl.selected_text = nil
+        btn_fn(hl).callback()
+        check(#state.opened_links == 0, "nil selected_text does not crash or open link")
+
+        -- Bare domain + soft hyphen + whitespace + trailing punctuation
+        hl.selected_text = { text = "  example.com/\u{00AD}some\npath.,; " }
+        btn_fn(hl).callback()
+        check(state.opened_links[1] == "https://example.com/somepath", "bare domain cleaned and https:// prepended")
+
+        -- Existing scheme preserved
+        hl.selected_text = { text = "http://koreader.rocks/docs" }
+        btn_fn(hl).callback()
+        check(state.opened_links[2] == "http://koreader.rocks/docs", "existing http:// scheme preserved")
+    end
+
+    -- 6. 2-auto-save-font-size.lua
+    do
+        local state = mocks.reset()
+        local ReaderFont = require("apps/reader/modules/readerfont")
+        mocks.loadPatch("2-auto-save-font-size.lua")
+
+        local rf = { configurable = { font_size = 20 } }
+        ReaderFont.onSetFontSize(rf, 24)
+        check(G_reader_settings:readSetting("copt_font_size") == 24 and state.counts.save_setting == 1,
+            "saves updated font size")
+        ReaderFont.onSetFontSize(rf, 24)
+        check(state.counts.save_setting == 1, "skips redundant saveSetting when font size unchanged")
+        ReaderFont.onSetFontSize({ configurable = nil }, 24)
+        check(G_reader_settings:readSetting("copt_font_size") == 24, "nil configurable handled safely")
+    end
+
+    -- 7. 2-reload-book-on-hyphen-change.lua
+    do
+        local state = mocks.reset()
+        local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
+        mocks.loadPatch("2-reload-book-on-hyphen-change.lua")
+
+        local events = {}
+        local inst = {
+            isAvailable = ReaderUserHyph.isAvailable,
+            getDictionaryPath = ReaderUserHyph.getDictionaryPath,
+            loadDictionary = ReaderUserHyph.loadDictionary,
+            ui = {
+                handleEvent = function(_, ev) table.insert(events, ev) end,
+            },
+        }
+        ReaderUserHyph.loadUserDictionary(inst, 1)
+        check(inst._last_load.force == true and events[1].name == "UpdatePos" and events[1].args[1] == true,
+            "normalized boolean force passed to loadDictionary and UpdatePos")
+        ReaderUserHyph.loadUserDictionary(inst, nil)
+        check(inst._last_load.force == false and events[2].args[1] == false,
+            "nil reload normalized to false")
+    end
+
+    -- 8. 2-skip-repaints.lua
+    do
+        local state = mocks.reset()
+        local UIManager = require("ui/uimanager")
+        mocks.loadPatch("2-skip-repaints.lua")
+
+        local wrapped = UIManager.forceRePaint
+        UIManager:forceRePaint()
+        check(state.counts.force_repaint == 0, "forceRePaint suppressed before 15s")
+        mocks.advanceTime(14.9)
+        UIManager:forceRePaint()
+        check(state.counts.force_repaint == 0, "forceRePaint still suppressed at 14.9s")
+        mocks.advanceTime(0.1)
+        local res = UIManager:forceRePaint()
+        check(state.counts.force_repaint == 1 and res == "repainted", "forceRePaint runs at 15.0s")
+        check(UIManager.forceRePaint ~= wrapped, "forceRePaint self-unhooks after deadline")
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 8 patches", passed))
+end
+
+return M

@@ -1,0 +1,765 @@
+local ffi = require("ffi")
+local C = ffi.C
+
+pcall(ffi.cdef, "static const int EV_KEY = 1;")
+pcall(ffi.cdef, "void *malloc(size_t size); void free(void *ptr);")
+
+local M = {}
+
+local function getRepoRoot()
+    local src = debug.getinfo(1, "S").source or ""
+    if src:sub(1, 1) == "@" then
+        src = src:sub(2)
+    end
+    local dir = src:match("^(.*)/tests/mocks%.lua$")
+    if dir and dir ~= "" then
+        return dir
+    end
+    if src == "tests/mocks.lua" or src == "./tests/mocks.lua" then
+        return "."
+    end
+    if src == "mocks.lua" or src == "./mocks.lua" then
+        return ".."
+    end
+    return "."
+end
+
+M.REPO_ROOT = getRepoRoot()
+
+local MOCKED_MODULES = {
+    "device",
+    "ffi/inkview",
+    "ffi/inkview_h",
+    "ffi/linux_input_h",
+    "ffi/blitbuffer",
+    "ffi/util",
+    "ui/uimanager",
+    "ui/time",
+    "ui/event",
+    "ui/geometry",
+    "ui/font",
+    "ui/bidi",
+    "ui/network/manager",
+    "ui/widget/textwidget",
+    "ui/widget/progresswidget",
+    "ui/widget/spinwidget",
+    "ui/widget/inputdialog",
+    "ui/widget/infomessage",
+    "ui/widget/sortwidget",
+    "ui/elements/reader_menu_order",
+    "apps/reader/modules/readerview",
+    "apps/reader/modules/readermenu",
+    "apps/reader/modules/readerfont",
+    "apps/reader/modules/readerhighlight",
+    "apps/reader/modules/readeruserhyph",
+    "logger",
+    "gettext",
+    "util",
+    "datetime",
+}
+
+local function utf8LenAndPrefix(s, max_chars)
+    local len = #s
+    local i = 1
+    local count = 0
+    local cut_byte = 0
+    while i <= len do
+        local b = s:byte(i)
+        local char_len = 1
+        if b >= 0xF0 then
+            char_len = 4
+        elseif b >= 0xE0 then
+            char_len = 3
+        elseif b >= 0xC0 then
+            char_len = 2
+        end
+        count = count + 1
+        if count <= max_chars then
+            cut_byte = math.min(len, i + char_len - 1)
+        end
+        i = i + char_len
+    end
+    return count, s:sub(1, cut_byte)
+end
+
+function M.makeBB(w, h, bpp)
+    bpp = bpp or 4
+    local stride = w * bpp
+    local size = stride * h
+    local raw = size > 0 and C.malloc(size) or nil
+    if raw ~= nil then
+        ffi.fill(raw, size, 0xFF) -- pure white (0xFF == R=G=B=A)
+        ffi.gc(raw, C.free)
+    end
+    local bb = {
+        w = w,
+        h = h,
+        stride = stride,
+        bpp = bpp,
+        data = raw,
+        _allocated = true,
+    }
+    function bb:getBytesPerPixel()
+        return self.bpp
+    end
+    function bb:getBoundedRect(x, y, rw, rh)
+        x = math.max(0, x or 0)
+        y = math.max(0, y or 0)
+        rw = math.min(rw or self.w, self.w - x)
+        rh = math.min(rh or self.h, self.h - y)
+        return x, y, math.max(0, rw), math.max(0, rh)
+    end
+    function bb:getPhysicalRect(x, y, rw, rh)
+        return x, y, rw, rh
+    end
+    function bb:copy()
+        local cp = M.makeBB(self.w, self.h, self.bpp)
+        if self.data ~= nil and cp.data ~= nil then
+            ffi.copy(cp.data, self.data, self.stride * self.h)
+        end
+        M.state.counts.bb_copy = M.state.counts.bb_copy + 1
+        return cp
+    end
+    function bb:free()
+        if self.data ~= nil then
+            ffi.gc(self.data, nil)
+            C.free(self.data)
+            self.data = nil
+            M.state.counts.bb_free = M.state.counts.bb_free + 1
+        end
+    end
+    function bb:blitFullFrom(src)
+        if self.data ~= nil and src.data ~= nil then
+            ffi.copy(self.data, src.data, math.min(self.stride * self.h, src.stride * src.h))
+        end
+    end
+    return bb
+end
+
+function M.setBBGray(bb)
+    if bb.data ~= nil then
+        ffi.fill(bb.data, bb.stride * bb.h, 0xCC)
+    end
+end
+
+function M.setPixelRGB(bb, x, y, r, g, b, a)
+    local p = ffi.cast("uint8_t*", bb.data)
+    local idx = y * bb.stride + x * bb.bpp
+    p[idx] = r
+    p[idx + 1] = g
+    p[idx + 2] = b
+    if bb.bpp == 4 then
+        p[idx + 3] = a or 0xFF
+    end
+end
+
+function M.reset(opts)
+    opts = opts or {}
+
+    for _, name in ipairs(MOCKED_MODULES) do
+        package.loaded[name] = nil
+        package.preload[name] = nil
+    end
+
+    local bpp = opts.bpp or 4
+    local full_w = opts.w or 1404
+    local full_h = opts.h or 1872
+    local full_bb = M.makeBB(full_w, full_h, bpp)
+    local vp = opts.viewport
+    if vp == nil and opts.use_viewport ~= false then
+        vp = { x = 3, y = 2, w = 1398, h = 1864 }
+    end
+
+    local state = {
+        now_us = 0,
+        os_time = opts.os_time or 1700000000,
+        tasks = {},
+        listeners = {},
+        dirty_calls = {},
+        logs = {},
+        shown_widgets = {},
+        closed_widgets = {},
+        opened_links = {},
+        saved_settings = {},
+        painted_texts = {},
+        painted_pbs = {},
+        events_handled = {},
+        inkview_calls = {},
+        inkview_state = {
+            task_active = 1,
+            keylock = 0,
+            fl_enabled = 1,
+            fl_state = 50,
+            fl_color = 30,
+        },
+        battery = {
+            capacity = 88,
+            charging = false,
+            charged = false,
+        },
+        wifi_on = true,
+        counts = {
+            text_new = 0,
+            text_free = 0,
+            text_paint = 0,
+            pb_new = 0,
+            pb_free = 0,
+            pb_paint = 0,
+            bb_copy = 0,
+            bb_free = 0,
+            force_repaint = 0,
+            state_changed = 0,
+            save_setting = 0,
+            get_toc = 0,
+            before_suspend = 0,
+            after_resume = 0,
+            screen_close = 0,
+            uimanager_quit = 0,
+        },
+        scale_factor = opts.scale_factor or 2,
+    }
+    M.state = state
+
+    local settings_store = {}
+    _G.G_reader_settings = {
+        readSetting = function(_, k)
+            return settings_store[k]
+        end,
+        saveSetting = function(_, k, v)
+            settings_store[k] = v
+            state.counts.save_setting = state.counts.save_setting + 1
+            table.insert(state.saved_settings, { key = k, value = v })
+        end,
+        isTrue = function(_, k)
+            return settings_store[k] == true
+        end,
+    }
+    if opts.initial_settings then
+        for k, v in pairs(opts.initial_settings) do
+            settings_store[k] = v
+        end
+    end
+
+    local inkview_mock = {
+        IsTaskActive = function() return state.inkview_state.task_active end,
+        hw_get_keylock = function() return state.inkview_state.keylock end,
+        GetFrontlightEnabled = function() return state.inkview_state.fl_enabled end,
+        GetFrontlightState = function() return state.inkview_state.fl_state end,
+        SetFrontlightEnabled = function(v) state.inkview_state.fl_enabled = v end,
+        SetFrontlightState = function(v) state.inkview_state.fl_state = v end,
+        GetFrontlightColor = function() return state.inkview_state.fl_color end,
+        SetFrontlightColor = function(v) state.inkview_state.fl_color = v end,
+        PartialUpdate = function(x, y, w, h)
+            table.insert(state.inkview_calls, { fn = "PartialUpdate", x = x, y = y, w = w, h = h })
+        end,
+        PartialUpdateHQ = function(x, y, w, h)
+            table.insert(state.inkview_calls, { fn = "PartialUpdateHQ", x = x, y = y, w = w, h = h })
+        end,
+        FullUpdate = function()
+            table.insert(state.inkview_calls, { fn = "FullUpdate" })
+        end,
+        FullUpdateHQ = function()
+            table.insert(state.inkview_calls, { fn = "FullUpdateHQ" })
+        end,
+        adjustAreaDefault = function(data, line_len, vw, vh)
+            table.insert(state.inkview_calls, { fn = "adjustAreaDefault", line_len = line_len, vw = vw, vh = vh })
+            -- Simulate in-place saturation adjustment mutating the first byte so restore can be verified
+            if data ~= nil then
+                local p = ffi.cast("uint8_t*", data)
+                p[0] = (p[0] + 17) % 256
+            end
+        end,
+    }
+    package.preload["ffi/inkview"] = function() return inkview_mock end
+    package.preload["ffi/inkview_h"] = function() return true end
+    package.preload["ffi/linux_input_h"] = function() return true end
+
+    local Blitbuffer = {
+        COLOR_BLACK = { r = 0, g = 0, b = 0, a = 255 },
+        COLOR_WHITE = { r = 255, g = 255, b = 255, a = 255 },
+        COLOR_GRAY = { r = 170, g = 170, b = 170, a = 255 },
+        COLOR_GRAY_5 = { r = 85, g = 85, b = 85, a = 255 },
+        COLOR_DARK_GRAY = { r = 136, g = 136, b = 136, a = 255 },
+    }
+    function Blitbuffer.colorFromString(value)
+        if type(value) ~= "string" then
+            return nil
+        end
+        value = value:gsub("#", "")
+        if #value == 8 then
+            return {
+                r = tonumber(value:sub(1, 2), 16),
+                g = tonumber(value:sub(3, 4), 16),
+                b = tonumber(value:sub(5, 6), 16),
+                a = tonumber(value:sub(7, 8), 16),
+            }
+        elseif #value == 6 then
+            return {
+                r = tonumber(value:sub(1, 2), 16),
+                g = tonumber(value:sub(3, 4), 16),
+                b = tonumber(value:sub(5, 6), 16),
+                a = 0xFF,
+            }
+        elseif #value == 2 then
+            local v = tonumber(value:sub(1, 2), 16)
+            return { r = v, g = v, b = v, a = 0xFF }
+        end
+        return nil
+    end
+    package.preload["ffi/blitbuffer"] = function() return Blitbuffer end
+
+    package.preload["ffi/util"] = function()
+        return {
+            template = function(fmt, ...)
+                local args = { ... }
+                return (tostring(fmt):gsub("%%(%d+)", function(idx)
+                    local v = args[tonumber(idx)]
+                    return v ~= nil and tostring(v) or ""
+                end))
+            end,
+        }
+    end
+
+    package.preload["logger"] = function()
+        local function log(lvl)
+            return function(...)
+                local parts = {}
+                for i = 1, select("#", ...) do
+                    parts[i] = tostring(select(i, ...))
+                end
+                table.insert(state.logs, { level = lvl, msg = table.concat(parts, " ") })
+            end
+        end
+        return {
+            dbg = log("dbg"),
+            info = log("info"),
+            warn = log("warn"),
+            err = log("err"),
+        }
+    end
+
+    package.preload["gettext"] = function()
+        return function(s) return s end
+    end
+
+    package.preload["util"] = function()
+        return {
+            cleanupSelectedText = function(s)
+                if type(s) ~= "string" then return "" end
+                return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+            end,
+            splitToArray = function(str, sep)
+                local res = {}
+                local start = 1
+                while true do
+                    local pos = str:find(sep, start, true)
+                    if not pos then
+                        res[#res + 1] = str:sub(start)
+                        break
+                    end
+                    res[#res + 1] = str:sub(start, pos - 1)
+                    start = pos + #sep
+                end
+                return res
+            end,
+        }
+    end
+
+    package.preload["datetime"] = function()
+        return {
+            secondsToHour = function(sec, twelve)
+                return twelve and "1:05 PM" or "13:05"
+            end,
+        }
+    end
+
+    package.preload["ui/time"] = function()
+        local SCALE = 1000000
+        return {
+            now = function() return state.now_us end,
+            s = function(v) return math.floor(v * SCALE + 0.5) end,
+            ms = function(v) return math.floor(v * 1000 + 0.5) end,
+            us = function(v) return math.floor(v + 0.5) end,
+            to_ms = function(t) return t / 1000 end,
+            to_s = function(t) return t / SCALE end,
+        }
+    end
+
+    package.preload["ui/event"] = function()
+        local Event = {}
+        function Event:new(name, ...)
+            return { name = name, args = { ... } }
+        end
+        return Event
+    end
+
+    package.preload["ui/geometry"] = function()
+        local Geom = {}
+        function Geom:new(o)
+            o = o or {}
+            setmetatable(o, { __index = self })
+            return o
+        end
+        return Geom
+    end
+
+    package.preload["ui/bidi"] = function()
+        return {
+            auto = function(s) return s end,
+        }
+    end
+
+    package.preload["ui/font"] = function()
+        return {
+            getFace = function(_, name, size)
+                return { name = name, size = size }
+            end,
+        }
+    end
+
+    package.preload["ui/network/manager"] = function()
+        return {
+            isWifiOn = function() return state.wifi_on end,
+        }
+    end
+
+    local UIManager = {}
+    function UIManager:scheduleIn(sec, fn, ...)
+        table.insert(state.tasks, {
+            when_us = state.now_us + math.floor(sec * 1000000 + 0.5),
+            sec = sec,
+            fn = fn,
+            args = { ... },
+        })
+        table.sort(state.tasks, function(a, b) return a.when_us < b.when_us end)
+    end
+    function UIManager:unschedule(fn)
+        for i = #state.tasks, 1, -1 do
+            if state.tasks[i].fn == fn then
+                table.remove(state.tasks, i)
+            end
+        end
+    end
+    function UIManager:broadcastEvent(ev)
+        local method = "on" .. tostring(ev.name)
+        for _, listener in ipairs(state.listeners) do
+            if type(listener[method]) == "function" then
+                listener[method](listener, unpack(ev.args or {}))
+            end
+        end
+    end
+    function UIManager:setDirty(widget, refreshtype, region)
+        table.insert(state.dirty_calls, {
+            widget = widget,
+            refreshtype = refreshtype,
+            region = region,
+        })
+    end
+    function UIManager:show(widget)
+        table.insert(state.shown_widgets, widget)
+    end
+    function UIManager:close(widget)
+        table.insert(state.closed_widgets, widget)
+    end
+    function UIManager:forceRePaint(...)
+        state.counts.force_repaint = state.counts.force_repaint + 1
+        return "repainted"
+    end
+    function UIManager:quit(...)
+        state.counts.uimanager_quit = state.counts.uimanager_quit + 1
+    end
+    package.preload["ui/uimanager"] = function() return UIManager end
+
+    local Screen = {
+        full_bb = full_bb,
+        bb = vp and M.makeBB(vp.w, vp.h, bpp) or full_bb,
+        data = full_bb.data,
+        _finfo = { line_length = full_bb.stride },
+        _vinfo = { width = full_bb.w, height = full_bb.h },
+        panel_has_color = true,
+        debug = function(...) end,
+    }
+    function Screen:getWidth()
+        return self.bb.w
+    end
+    function Screen:getHeight()
+        return self.bb.h
+    end
+    function Screen:scaleBySize(v)
+        return v * state.scale_factor
+    end
+    function Screen:close(...)
+        state.counts.screen_close = state.counts.screen_close + 1
+    end
+
+    local Device
+    local powerd = {
+        is_fl_on = false,
+        fl_intensity = state.inkview_state.fl_state,
+        fl_warmth = state.inkview_state.fl_color,
+    }
+    function powerd:isFrontlightOn()
+        return state.inkview_state.fl_enabled > 0
+    end
+    function powerd:frontlightIntensityHW()
+        self.fl_intensity = math.max(0, state.inkview_state.fl_state)
+        if Device:hasNaturalLight() then
+            self.fl_warmth = math.max(0, state.inkview_state.fl_color)
+        end
+        return self.fl_intensity
+    end
+    function powerd:frontlightIntensity()
+        if not self:isFrontlightOn() then return 0 end
+        return self:frontlightIntensityHW()
+    end
+    function powerd:frontlightWarmth()
+        return self:frontlightIntensityHW() and self.fl_warmth
+    end
+    function powerd:getCapacity()
+        return state.battery.capacity
+    end
+    function powerd:isCharging()
+        return state.battery.charging
+    end
+    function powerd:isCharged()
+        return state.battery.charged
+    end
+    function powerd:getBatterySymbol(is_charged, is_charging, cap)
+        if is_charged then return "" end
+        if is_charging then return "" end
+        return ""
+    end
+    function powerd:stateChanged()
+        state.counts.state_changed = state.counts.state_changed + 1
+        UIManager:broadcastEvent({ name = "FrontlightStateChanged", args = {} })
+    end
+    function powerd:beforeSuspend()
+        state.counts.before_suspend = state.counts.before_suspend + 1
+        UIManager:broadcastEvent({ name = "Suspend", args = {} })
+    end
+    function powerd:afterResume()
+        state.counts.after_resume = state.counts.after_resume + 1
+        UIManager:broadcastEvent({ name = "Resume", args = {} })
+    end
+
+    local input_obj = {
+        adjust_hooks = {},
+    }
+    function input_obj:registerEventAdjustHook(fn, params)
+        table.insert(self.adjust_hooks, { fn = fn, params = params })
+    end
+    function input_obj:runAdjustHooks(ev)
+        for _, h in ipairs(self.adjust_hooks) do
+            h.fn(self, ev, h.params)
+        end
+    end
+
+    Device = {
+        screen = Screen,
+        input = input_obj,
+        isPocketBook = function() return opts.is_pocketbook ~= false end,
+        hasColorScreen = function() return opts.has_color ~= false end,
+        hasFrontlight = function() return opts.has_frontlight ~= false end,
+        hasNaturalLight = function() return opts.has_natural_light ~= false end,
+        hasBattery = function() return opts.has_battery ~= false end,
+        isCervantes = function() return false end,
+        isKobo = function() return false end,
+        canOpenLink = function() return opts.can_open_link ~= false end,
+        openLink = function(_, url) table.insert(state.opened_links, url) end,
+        getPowerDevice = function() return powerd end,
+    }
+    package.preload["device"] = function() return Device end
+
+    package.preload["ui/widget/textwidget"] = function()
+        local TextWidget = {}
+        function TextWidget:new(o)
+            o = o or {}
+            state.counts.text_new = state.counts.text_new + 1
+            local char_w = (o.face and o.face.size or 14) * 0.6
+            local count = utf8LenAndPrefix(o.text or "", math.huge)
+            o._full_w = math.floor(count * char_w)
+            o._char_w = char_w
+            o._line_h = math.floor((o.face and o.face.size or 14) * 1.4)
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function TextWidget:getFittedText()
+            local text = self.text or ""
+            if not self.max_width or self._full_w <= self.max_width then
+                return text, nil
+            end
+            local max_chars = math.max(0, math.floor(self.max_width / self._char_w))
+            local _, prefix = utf8LenAndPrefix(text, max_chars)
+            return prefix, true
+        end
+        function TextWidget:getSize()
+            local count = utf8LenAndPrefix(self.text or "", math.huge)
+            return { w = math.floor(count * self._char_w), h = self._line_h }
+        end
+        function TextWidget:paintTo(bb, x, y)
+            state.counts.text_paint = state.counts.text_paint + 1
+            local sz = self:getSize()
+            table.insert(state.painted_texts, {
+                text = self.text,
+                x = x,
+                y = y,
+                w = sz.w,
+                h = sz.h,
+            })
+        end
+        function TextWidget:free()
+            state.counts.text_free = state.counts.text_free + 1
+        end
+        return TextWidget
+    end
+
+    package.preload["ui/widget/progresswidget"] = function()
+        local ProgressWidget = {}
+        function ProgressWidget:new(o)
+            o = o or {}
+            state.counts.pb_new = state.counts.pb_new + 1
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function ProgressWidget:updateStyle(thick, height)
+            if height then
+                self.height = Screen:scaleBySize(height)
+            end
+        end
+        function ProgressWidget:getSize()
+            return { w = self.width, h = self.height }
+        end
+        function ProgressWidget:setPercentage(pct)
+            self.percentage = pct
+        end
+        function ProgressWidget:paintTo(bb, x, y)
+            assert(self.fillcolor ~= nil, "ProgressWidget fillcolor is nil")
+            assert(self.bgcolor ~= nil, "ProgressWidget bgcolor is nil")
+            assert(self.bordercolor ~= nil, "ProgressWidget bordercolor is nil")
+            state.counts.pb_paint = state.counts.pb_paint + 1
+            table.insert(state.painted_pbs, {
+                x = x,
+                y = y,
+                w = self.width,
+                h = self.height,
+                pct = self.percentage,
+                ticks = self.ticks,
+                last = self.last,
+                fillcolor = self.fillcolor,
+                bgcolor = self.bgcolor,
+                bordercolor = self.bordercolor,
+            })
+        end
+        function ProgressWidget:free()
+            state.counts.pb_free = state.counts.pb_free + 1
+        end
+        return ProgressWidget
+    end
+
+    package.preload["ui/widget/spinwidget"] = function()
+        return {
+            new = function(_, o) return o end,
+        }
+    end
+    package.preload["ui/widget/inputdialog"] = function()
+        return {
+            new = function(_, o)
+                o._text = o.input or ""
+                function o:getInputText() return self._text end
+                function o:onShowKeyboard() end
+                return o
+            end,
+        }
+    end
+    package.preload["ui/widget/infomessage"] = function()
+        return {
+            new = function(_, o) return o end,
+        }
+    end
+    package.preload["ui/widget/sortwidget"] = function()
+        return {
+            new = function(_, o) return o end,
+        }
+    end
+    package.preload["ui/elements/reader_menu_order"] = function()
+        return { setting = {} }
+    end
+
+    local ReaderView = {
+        paint_calls = 0,
+        recurse_once = false,
+    }
+    function ReaderView:new(o)
+        o = o or {}
+        setmetatable(o, { __index = self })
+        return o
+    end
+    function ReaderView:paintTo(bb, x, y)
+        ReaderView.paint_calls = ReaderView.paint_calls + 1
+        if ReaderView.recurse_once then
+            ReaderView.recurse_once = false
+            self:paintTo(bb, x, y)
+        end
+    end
+    function ReaderView:onCloseDocument() end
+    function ReaderView:onCloseWidget() end
+    package.preload["apps/reader/modules/readerview"] = function() return ReaderView end
+
+    local ReaderMenu = {}
+    function ReaderMenu:new(o)
+        o = o or { menu_items = {} }
+        setmetatable(o, { __index = self })
+        return o
+    end
+    function ReaderMenu:setUpdateItemTable() end
+    package.preload["apps/reader/modules/readermenu"] = function() return ReaderMenu end
+
+    local ReaderFont = {}
+    function ReaderFont:onSetFontSize(size)
+        if self.configurable then
+            self.configurable.font_size = size
+        end
+        return true
+    end
+    package.preload["apps/reader/modules/readerfont"] = function() return ReaderFont end
+
+    local ReaderHighlight = {
+        _highlight_buttons = {},
+    }
+    function ReaderHighlight:init()
+        self._highlight_buttons = {}
+    end
+    function ReaderHighlight:addToHighlightDialog(idx, fn_button)
+        self._highlight_buttons[idx] = fn_button
+    end
+    package.preload["apps/reader/modules/readerhighlight"] = function() return ReaderHighlight end
+
+    local ReaderUserHyph = {}
+    function ReaderUserHyph:isAvailable() return true end
+    function ReaderUserHyph:getDictionaryPath() return "/tmp/user.hyph" end
+    function ReaderUserHyph:loadDictionary(path, force)
+        self._last_load = { path = path, force = force }
+    end
+    function ReaderUserHyph:loadUserDictionary(reload)
+        self:loadDictionary(self:isAvailable() and self:getDictionaryPath() or "", reload and true or false)
+    end
+    package.preload["apps/reader/modules/readeruserhyph"] = function() return ReaderUserHyph end
+
+    return state
+end
+
+function M.advanceTime(sec)
+    local target = M.state.now_us + math.floor(sec * 1000000 + 0.5)
+    while #M.state.tasks > 0 and M.state.tasks[1].when_us <= target do
+        local task = table.remove(M.state.tasks, 1)
+        M.state.now_us = task.when_us
+        task.fn(unpack(task.args))
+    end
+    M.state.now_us = target
+end
+
+function M.loadPatch(filename)
+    return dofile(M.REPO_ROOT .. "/" .. filename)
+end
+
+return M

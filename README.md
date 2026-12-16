@@ -19,14 +19,7 @@ This patch adds block-ratio HQ color threshold for PocketBook Color devices, so 
 
 ## [2-pb-frontlight-sync.lua](2-pb-frontlight-sync.lua)
 
-This patch handles frontlight toggle event via Pocketbook hardware button, updating KOReader status bar. This version is using Pocketbook's inview library, unlike the next one.
-
-## [2-pb-frontlight-sysfs.lua](2-pb-frontlight-sysfs.lua)
-
-This patch handles frontlight toggle event via Pocketbook hardware button, updating KOReader status bar. This change is using hardcoded sysfs paths for Pocketbook Inkpad Color 3.
-
-## [2-pb-keep-boot-page.lua](2-pb-keep-boot-page.lua)
-Keep previous page snapshot while opening KOReader. This only happens during restart to play nicely with Boot Logo feature from https://github.com/ckilb/pocketbooksync.koplugin.
+This patch handles frontlight toggle events via PocketBook hardware button, updating KOReader's status bar using PocketBook's InkView library.
 
 ## [2-reader-header.lua](2-reader-header.lua)
 
@@ -37,3 +30,27 @@ Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned).
 This patch reloads current book after making user hyphenation change. It's useful for FB2 book format mostly, since ePubs handle user hyphenation changes gracefully. 
 
 See https://github.com/koreader/koreader/issues/13462 for more details.
+
+## [2-skip-repaints.lua](2-skip-repaints.lua)
+
+Suppresses `UIManager:forceRePaint()` during the first 15 seconds of startup so the previous screen remains visible while KOReader loads the initial book, then unhooks itself cleanly.
+
+## Testing
+
+Run the LuaJIT lint, unit/integration, and memory-leak soak test suite:
+
+```bash
+luajit tests/run_all.lua
+```
+
+Run a deeper standalone memory-leak soak test (e.g., 1,000 simulated books):
+
+```bash
+luajit tests/test_soak.lua 1000
+```
+
+Run the LuaJIT trace (`-jv`) and performance micro-benchmarks:
+
+```bash
+luajit -jv tests/bench_jit.lua
+```
