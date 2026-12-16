@@ -3,11 +3,6 @@
 
 local Blitbuffer = require("ffi/blitbuffer")
 local TextWidget = require("ui/widget/textwidget")
-local CenterContainer = require("ui/widget/container/centercontainer")
-local VerticalGroup = require("ui/widget/verticalgroup")
-local VerticalSpan = require("ui/widget/verticalspan")
-local HorizontalGroup = require("ui/widget/horizontalgroup")
-local HorizontalSpan = require("ui/widget/horizontalspan")
 local ProgressWidget = require("ui/widget/progresswidget")
 local NetworkMgr = require("ui/network/manager")
 local BD = require("ui/bidi")
@@ -17,11 +12,17 @@ local Font = require("ui/font")
 local UIManager = require("ui/uimanager")
 local util = require("util")
 local datetime = require("datetime")
+local time = require("ui/time")
 local Screen = Device.screen
 local _ = require("gettext")
 local T = require("ffi/util").template
 local ReaderView = require("apps/reader/modules/readerview")
 local ReaderMenu = require("apps/reader/modules/readermenu")
+
+local floor = math.floor
+local max = math.max
+local min = math.min
+local concat = table.concat
 
 -- Available header items
 local HEADER_ITEMS = {
@@ -102,6 +103,26 @@ local function newDefaultSettings()
     }
 end
 
+local function normalizeHexColor(hex)
+    if type(hex) ~= "string" then
+        return nil
+    end
+    hex = hex:match("^%s*(.-)%s*$")
+    local r, g, b = hex:match("^#(%x)(%x)(%x)$")
+    if r then
+        return "#" .. r .. r .. g .. g .. b .. b
+    end
+    if hex:match("^#%x%x%x%x%x%x$") then
+        return hex
+    end
+    return nil
+end
+
+local function parseColorOrDefault(hex, default_hex)
+    local norm = normalizeHexColor(hex) or default_hex
+    return Blitbuffer.colorFromString(norm) or Blitbuffer.colorFromString(default_hex)
+end
+
 local function normalizeSettings(s)
     if not s.items then s.items = { "time", "battery", "spacer", "percentage" } end
     if not s.separator_style then s.separator_style = 1 end
@@ -126,9 +147,9 @@ local function normalizeSettings(s)
     if s.header_side_margin == nil then s.header_side_margin = 10 end
     if s.header_bottom_margin == nil then s.header_bottom_margin = 2 end
     if s.follow_book_margins == nil then s.follow_book_margins = false end
-    if s.progress_bar_read_color == nil then s.progress_bar_read_color = DEFAULT_PB_COLORS.read end
-    if s.progress_bar_unread_color == nil then s.progress_bar_unread_color = DEFAULT_PB_COLORS.unread end
-    if s.progress_bar_marker_color == nil then s.progress_bar_marker_color = DEFAULT_PB_COLORS.marker end
+    s.progress_bar_read_color = normalizeHexColor(s.progress_bar_read_color) or DEFAULT_PB_COLORS.read
+    s.progress_bar_unread_color = normalizeHexColor(s.progress_bar_unread_color) or DEFAULT_PB_COLORS.unread
+    s.progress_bar_marker_color = normalizeHexColor(s.progress_bar_marker_color) or DEFAULT_PB_COLORS.marker
     return s
 end
 
@@ -145,13 +166,6 @@ local function getHeaderSettings()
     end
     _cached_settings = settings
     return settings
-end
-
-local function validateHexColor(hex)
-    if not hex or type(hex) ~= "string" then
-        return false
-    end
-    return hex:match("^#%x%x%x$") or hex:match("^#%x%x%x%x%x%x$")
 end
 
 local function hasItem(items_list, item_key)
@@ -208,10 +222,29 @@ local function generate_wifi(self, h_settings)
     return ""
 end
 
+local function getPageCount(view)
+    local footer = view.footer or (view.ui and view.ui.view and view.ui.view.footer)
+    if footer and type(footer.pages) == "number" and footer.pages > 0 then
+        return footer.pages
+    end
+    local doc = view.ui and view.ui.document
+    if doc and type(doc.getPageCount) == "function" then
+        local n = doc:getPageCount()
+        if type(n) == "number" and n > 0 then
+            return n
+        end
+    end
+    local doc_data = view.ui and view.ui.doc_settings and view.ui.doc_settings.data
+    if doc_data and type(doc_data.doc_pages) == "number" and doc_data.doc_pages > 0 then
+        return doc_data.doc_pages
+    end
+    return 1
+end
+
 local function generate_percentage(self, h_settings)
-    local pageno = self.state.page or 1
-    local pages = (self.ui.doc_settings and self.ui.doc_settings.data and self.ui.doc_settings.data.doc_pages) or 1
-    local pct = math.floor((pageno / pages) * 100 + 0.5)
+    local pageno = (self.state and self.state.page) or 1
+    local pages = getPageCount(self)
+    local pct = min(100, max(0, floor((pageno / pages) * 100 + 0.5)))
     if h_settings.hide_icons["percentage"] then
         return pct .. "%"
     end
@@ -219,15 +252,15 @@ local function generate_percentage(self, h_settings)
 end
 
 local function generate_page_progress(self, h_settings)
-    local pageno = self.state.page or 1
-    local pages = (self.ui.doc_settings and self.ui.doc_settings.data and self.ui.doc_settings.data.doc_pages) or 1
+    local pageno = (self.state and self.state.page) or 1
+    local pages = getPageCount(self)
     return ("%d / %d"):format(pageno, pages)
 end
 
 local function generate_pages_left_book(self, h_settings)
-    local pageno = self.state.page or 1
-    local pages = (self.ui.doc_settings and self.ui.doc_settings.data and self.ui.doc_settings.data.doc_pages) or 1
-    local remaining = pages - pageno
+    local pageno = (self.state and self.state.page) or 1
+    local pages = getPageCount(self)
+    local remaining = max(0, pages - pageno)
     if h_settings.hide_icons["pages_left_book"] then
         return ("%d / %d"):format(remaining, pages)
     end
@@ -235,8 +268,8 @@ local function generate_pages_left_book(self, h_settings)
 end
 
 local function generate_pages_left(self, h_settings)
-    local pageno = self.state.page or 1
-    if self.ui.toc then
+    local pageno = (self.state and self.state.page) or 1
+    if self.ui and self.ui.toc then
         local left = self.ui.toc:getChapterPagesLeft(pageno) or 0
         if h_settings.hide_icons["pages_left"] then
             return ("%d"):format(left)
@@ -247,8 +280,8 @@ local function generate_pages_left(self, h_settings)
 end
 
 local function generate_chapter_progress(self, h_settings)
-    local pageno = self.state.page or 1
-    if self.ui.toc then
+    local pageno = (self.state and self.state.page) or 1
+    if self.ui and self.ui.toc then
         local pages_done = (self.ui.toc:getChapterPagesDone(pageno) or 0) + 1
         local pages_chapter = self.ui.toc:getChapterPageCount(pageno) or 0
         if pages_chapter > 0 then
@@ -262,14 +295,16 @@ local function generate_chapter_progress(self, h_settings)
 end
 
 local function generate_book_time_to_read(self, h_settings)
-    if self.ui.document and self.ui.statistics
-            and type(self.ui.document.getTotalPagesLeft) == "function"
-            and type(self.ui.statistics.getTimeForPages) == "function" then
-        local pageno = self.state.page or 1
-        local ok, left = pcall(self.ui.document.getTotalPagesLeft, self.ui.document, pageno)
-        if ok and type(left) == "number" then
-            local ok2, time_str = pcall(self.ui.statistics.getTimeForPages, self.ui.statistics, left)
-            if ok2 and time_str then
+    local doc = self.ui and self.ui.document
+    local stats = self.ui and self.ui.statistics
+    if doc and stats
+            and type(doc.getTotalPagesLeft) == "function"
+            and type(stats.getTimeForPages) == "function" then
+        local pageno = (self.state and self.state.page) or 1
+        local left = doc:getTotalPagesLeft(pageno)
+        if type(left) == "number" then
+            local time_str = stats:getTimeForPages(left)
+            if time_str then
                 if h_settings.hide_icons["book_time_to_read"] then
                     return time_str
                 end
@@ -281,20 +316,21 @@ local function generate_book_time_to_read(self, h_settings)
 end
 
 local function generate_chapter_time_to_read(self, h_settings)
-    if self.ui.statistics and type(self.ui.statistics.getTimeForPages) == "function" then
-        local pageno = self.state.page or 1
+    local stats = self.ui and self.ui.statistics
+    if stats and type(stats.getTimeForPages) == "function" then
+        local pageno = (self.state and self.state.page) or 1
         local left
-        if self.ui.toc and type(self.ui.toc.getChapterPagesLeft) == "function" then
-            local ok, res = pcall(self.ui.toc.getChapterPagesLeft, self.ui.toc, pageno)
-            if ok then left = res end
+        local toc = self.ui.toc
+        if toc and type(toc.getChapterPagesLeft) == "function" then
+            left = toc:getChapterPagesLeft(pageno)
         end
-        if not left and self.ui.document and type(self.ui.document.getTotalPagesLeft) == "function" then
-            local ok, res = pcall(self.ui.document.getTotalPagesLeft, self.ui.document, pageno)
-            if ok then left = res end
+        local doc = self.ui.document
+        if not left and doc and type(doc.getTotalPagesLeft) == "function" then
+            left = doc:getTotalPagesLeft(pageno)
         end
         if type(left) == "number" then
-            local ok, time_str = pcall(self.ui.statistics.getTimeForPages, self.ui.statistics, left)
-            if ok and time_str then
+            local time_str = stats:getTimeForPages(left)
+            if time_str then
                 if h_settings.hide_icons["chapter_time_to_read"] then
                     return time_str
                 end
@@ -306,11 +342,11 @@ local function generate_chapter_time_to_read(self, h_settings)
 end
 
 local function generate_title(self, h_settings)
-    return self.ui.doc_props and self.ui.doc_props.display_title or ""
+    return self.ui and self.ui.doc_props and self.ui.doc_props.display_title or ""
 end
 
 local function generate_author(self, h_settings)
-    if not self.ui.doc_props then
+    if not self.ui or not self.ui.doc_props then
         return ""
     end
     local author = self.ui.doc_props.authors or ""
@@ -319,21 +355,21 @@ local function generate_author(self, h_settings)
         local nb_authors = #authors_list
         local max_count = h_settings.author_max_count or 2
         if nb_authors <= max_count then
-            author = table.concat(authors_list, ", ")
+            author = concat(authors_list, ", ")
         else
             local displayed = {}
             for i = 1, max_count do
                 displayed[i] = authors_list[i]
             end
-            author = table.concat(displayed, ", ") .. " et al."
+            author = concat(displayed, ", ") .. " et al."
         end
     end
     return author
 end
 
 local function generate_chapter(self, h_settings)
-    if self.ui.toc then
-        return self.ui.toc:getTocTitleByPage(self.state.page or 1) or ""
+    if self.ui and self.ui.toc then
+        return self.ui.toc:getTocTitleByPage((self.state and self.state.page) or 1) or ""
     end
     return ""
 end
@@ -345,7 +381,7 @@ local function generate_frontlight(self, h_settings)
     local powerd = Device:getPowerDevice()
     local prefix = h_settings.hide_icons["frontlight"] and "" or "☼"
     if powerd:isFrontlightOn() then
-        local level = powerd:frontlightIntensity()
+        local level = powerd:frontlightIntensity() or 0
         local suffix = (Device:isCervantes() or Device:isKobo()) and "%" or ""
         return prefix .. level .. suffix
     end
@@ -367,29 +403,38 @@ local function generate_frontlight_warmth(self, h_settings)
     return prefix .. _("Off")
 end
 
+local MEM_CACHE_TTL = time.s(15)
+
 local function generate_mem_usage(self, h_settings)
-    local now = os.time()
-    self._header_cache = self._header_cache or {}
+    local now = time.now()
+    self._header_cache = self._header_cache or { text_slots = {} }
     local cache = self._header_cache
-    if not cache.mem_time or (now - cache.mem_time >= 15) then
+    if not cache.mem_time or (now - cache.mem_time >= MEM_CACHE_TTL) then
         local statm = io.open("/proc/self/statm", "r")
         if statm then
             local _, rss = statm:read("*number", "*number")
             statm:close()
-            cache.mem_value = rss and (math.floor(rss * (4096 / 1048576)) .. " MiB") or ""
+            cache.mem_mib = rss and floor(rss * (4096 / 1048576)) or nil
         else
-            cache.mem_value = ""
+            cache.mem_mib = nil
         end
         cache.mem_time = now
     end
-    return cache.mem_value
+    if not cache.mem_mib then
+        return ""
+    end
+    local val = cache.mem_mib .. " MiB"
+    if h_settings.hide_icons["mem_usage"] then
+        return val
+    end
+    return " " .. val
 end
 
 local function generate_bookmark_count(self, h_settings)
-    if not self.ui.annotation then
+    if not self.ui or not self.ui.annotation then
         return ""
     end
-    local count = self.ui.annotation:getNumberOfAnnotations()
+    local count = self.ui.annotation:getNumberOfAnnotations() or 0
     if h_settings.hide_icons["bookmark_count"] then
         return tostring(count)
     end
@@ -416,6 +461,24 @@ local GENERATORS = {
     bookmark_count = generate_bookmark_count,
 }
 
+local function trimTrailingSpaces(s)
+    local i = #s
+    while i > 0 do
+        local b = s:byte(i)
+        if b == 0x20 then
+            i = i - 1
+        elseif b == 0xA0 and i >= 2 and s:byte(i - 1) == 0xC2 then
+            i = i - 2
+        else
+            break
+        end
+    end
+    if i == #s then
+        return s
+    end
+    return s:sub(1, i)
+end
+
 local function fitText(raw_text, max_width, face, bold)
     if not raw_text or raw_text == "" or max_width <= 0 then
         return ""
@@ -431,17 +494,34 @@ local function fitText(raw_text, max_width, face, bold)
     local fitted, ellipsis = tmp:getFittedText()
     tmp:free()
     if ellipsis then
-        fitted = fitted:gsub("[\u{0020}\u{00A0}]+$", "") .. "…"
+        fitted = trimTrailingSpaces(fitted) .. "…"
     end
     return BD.auto(fitted)
 end
 
-local function getOrCreateTextSlot(cache, slot_idx, fitted_str, face, bold)
+local function getOrCreateTextSlot(cache, slot_idx, raw_text, max_w, face, bold)
+    if not raw_text or raw_text == "" or max_w <= 0 then
+        return nil
+    end
     local slots = cache.text_slots
     local slot = slots[slot_idx]
+    if slot
+        and slot.raw_text == raw_text
+        and slot.max_w == max_w
+        and slot.font_size == face.size
+        and slot.bold == bold
+    then
+        return slot
+    end
+
+    local fitted = fitText(raw_text, max_w, face, bold)
+    if fitted == "" then
+        return nil
+    end
+
     if not slot then
         local w = TextWidget:new{
-            text = fitted_str,
+            text = fitted,
             face = face,
             bold = bold,
             fgcolor = HEADER_FONT_COLOR,
@@ -449,7 +529,9 @@ local function getOrCreateTextSlot(cache, slot_idx, fitted_str, face, bold)
         }
         slot = {
             widget = w,
-            fitted = fitted_str,
+            raw_text = raw_text,
+            max_w = max_w,
+            fitted = fitted,
             font_size = face.size,
             bold = bold,
             size = w:getSize(),
@@ -458,21 +540,23 @@ local function getOrCreateTextSlot(cache, slot_idx, fitted_str, face, bold)
         return slot
     end
 
-    if slot.fitted ~= fitted_str or slot.font_size ~= face.size or slot.bold ~= bold then
+    if slot.fitted ~= fitted or slot.font_size ~= face.size or slot.bold ~= bold then
         slot.widget:free()
         local w = TextWidget:new{
-            text = fitted_str,
+            text = fitted,
             face = face,
             bold = bold,
             fgcolor = HEADER_FONT_COLOR,
             padding = 0,
         }
         slot.widget = w
-        slot.fitted = fitted_str
+        slot.fitted = fitted
         slot.font_size = face.size
         slot.bold = bold
         slot.size = w:getSize()
     end
+    slot.raw_text = raw_text
+    slot.max_w = max_w
     return slot
 end
 
@@ -487,17 +571,22 @@ local function trimUnusedSlots(cache, used_count)
 end
 
 local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pages, view)
-    local pb = cache.progress_bar
-    local style_key = table.concat({
-        width, height,
-        h_settings.chapter_markers or "none",
-        h_settings.progress_bar_mode or "book",
-        h_settings.progress_bar_read_color or DEFAULT_PB_COLORS.read,
-        h_settings.progress_bar_unread_color or DEFAULT_PB_COLORS.unread,
-        h_settings.progress_bar_marker_color or DEFAULT_PB_COLORS.marker,
-    }, "|")
+    local markers = h_settings.chapter_markers or "none"
+    local mode = h_settings.progress_bar_mode or "book"
+    local read_hex = h_settings.progress_bar_read_color or DEFAULT_PB_COLORS.read
+    local unread_hex = h_settings.progress_bar_unread_color or DEFAULT_PB_COLORS.unread
+    local marker_hex = h_settings.progress_bar_marker_color or DEFAULT_PB_COLORS.marker
 
-    if not pb or cache.pb_style_key ~= style_key then
+    local pb = cache.progress_bar
+    if not pb
+        or cache.pb_w ~= width
+        or cache.pb_h ~= height
+        or cache.pb_markers ~= markers
+        or cache.pb_mode ~= mode
+        or cache.pb_read ~= read_hex
+        or cache.pb_unread ~= unread_hex
+        or cache.pb_marker ~= marker_hex
+    then
         if pb then
             pb:free()
         end
@@ -511,21 +600,25 @@ local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pag
         }
         pb:updateStyle(false, height)
         pb.tick_width = Screen:scaleBySize(2)
-        pb.fillcolor = Blitbuffer.colorFromString(h_settings.progress_bar_read_color or DEFAULT_PB_COLORS.read)
-        pb.bgcolor = Blitbuffer.colorFromString(h_settings.progress_bar_unread_color or DEFAULT_PB_COLORS.unread)
-        pb.bordercolor = Blitbuffer.colorFromString(h_settings.progress_bar_marker_color or DEFAULT_PB_COLORS.marker)
+        pb.fillcolor = parseColorOrDefault(read_hex, DEFAULT_PB_COLORS.read)
+        pb.bgcolor = parseColorOrDefault(unread_hex, DEFAULT_PB_COLORS.unread)
+        pb.bordercolor = parseColorOrDefault(marker_hex, DEFAULT_PB_COLORS.marker)
         cache.progress_bar = pb
-        cache.pb_style_key = style_key
-        cache.toc_cache_key = nil
+        cache.pb_w = width
+        cache.pb_h = height
+        cache.pb_markers = markers
+        cache.pb_mode = mode
+        cache.pb_read = read_hex
+        cache.pb_unread = unread_hex
+        cache.pb_marker = marker_hex
+        cache.toc_doc = nil
     end
 
-    local mode = h_settings.progress_bar_mode or "book"
-    local markers = h_settings.chapter_markers or "none"
-    if mode == "book" and markers ~= "none" and view.ui.document and view.ui.document.getToc then
-        local ok, toc = pcall(view.ui.document.getToc, view.ui.document)
-        local toc_count = (ok and type(toc) == "table") and #toc or 0
-        local toc_key = table.concat({ markers, pages, toc_count }, ":")
-        if cache.toc_cache_key ~= toc_key then
+    local doc = view.ui and view.ui.document
+    if mode == "book" and markers ~= "none" and doc and doc.getToc then
+        if cache.toc_doc ~= doc or cache.toc_markers ~= markers or cache.toc_pages ~= pages then
+            local ok, toc = pcall(doc.getToc, doc)
+            local toc_count = (ok and type(toc) == "table") and #toc or 0
             local ticks = {}
             if toc_count > 0 then
                 for i = 1, toc_count do
@@ -539,7 +632,9 @@ local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pag
             end
             cache.toc_ticks = ticks
             cache.toc_last = pages
-            cache.toc_cache_key = toc_key
+            cache.toc_doc = doc
+            cache.toc_markers = markers
+            cache.toc_pages = pages
         end
         if cache.toc_ticks and #cache.toc_ticks > 0 then
             pb.ticks = cache.toc_ticks
@@ -557,10 +652,50 @@ local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pag
     return pb
 end
 
-local function buildAndPaintHeader(view, bb, x, y, h_settings)
-    view._header_cache = view._header_cache or { text_slots = {} }
+local function ensureHeaderCache(view)
     local cache = view._header_cache
-    cache.text_slots = cache.text_slots or {}
+    if not cache then
+        cache = {
+            text_slots = {},
+            gen_cache = {},
+            group_texts = {},
+            group_has_title = {},
+            cur_items = {},
+            layout_tokens = {},
+        }
+        view._header_cache = cache
+    else
+        cache.text_slots = cache.text_slots or {}
+        cache.gen_cache = cache.gen_cache or {}
+        cache.group_texts = cache.group_texts or {}
+        cache.group_has_title = cache.group_has_title or {}
+        cache.cur_items = cache.cur_items or {}
+        cache.layout_tokens = cache.layout_tokens or {}
+    end
+    return cache
+end
+
+local function freeHeaderCache(view)
+    if not view or not view._header_cache then
+        return
+    end
+    local cache = view._header_cache
+    local slots = cache.text_slots
+    if slots then
+        for i = 1, #slots do
+            if slots[i] and slots[i].widget then
+                slots[i].widget:free()
+            end
+        end
+    end
+    if cache.progress_bar then
+        cache.progress_bar:free()
+    end
+    view._header_cache = nil
+end
+
+local function buildAndPaintHeader(view, bb, x, y, h_settings)
+    local cache = ensureHeaderCache(view)
 
     local screen_width = Screen:getWidth()
     local font_size = h_settings.font_size or 14
@@ -571,9 +706,13 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
     local show_pb = h_settings.show_progress_bar
     local pb_height = h_settings.progress_bar_height or 4
 
-    local gen_cache = {}
-    for i = 1, #h_settings.items do
-        local key = h_settings.items[i]
+    local gen_cache = cache.gen_cache
+    for k in pairs(gen_cache) do
+        gen_cache[k] = nil
+    end
+    local items = h_settings.items
+    for i = 1, #items do
+        local key = items[i]
         local meta = HEADER_ITEMS[key]
         if meta and not meta.is_spacer and gen_cache[key] == nil then
             local gen = GENERATORS[key]
@@ -584,28 +723,34 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
         end
     end
 
-    local groups = {}
-    local cur_items = {}
+    local group_texts = cache.group_texts
+    local group_has_title = cache.group_has_title
+    local group_count = 0
+    local cur_items = cache.cur_items
+    local cur_count = 0
     local cur_has_title = false
+    local sep = h_settings.item_separator
 
-    for i = 1, #h_settings.items do
-        local key = h_settings.items[i]
+    for i = 1, #items do
+        local key = items[i]
         local meta = HEADER_ITEMS[key]
         if meta then
             if meta.is_spacer then
-                if #cur_items > 0 then
-                    groups[#groups + 1] = {
-                        text = table.concat(cur_items, h_settings.item_separator),
-                        has_title = cur_has_title,
-                    }
-                    cur_items = {}
+                if cur_count > 0 then
+                    group_count = group_count + 1
+                    group_texts[group_count] = concat(cur_items, sep, 1, cur_count)
+                    group_has_title[group_count] = cur_has_title
+                    cur_count = 0
                     cur_has_title = false
                 end
-                groups[#groups + 1] = "spacer"
+                group_count = group_count + 1
+                group_texts[group_count] = false
+                group_has_title[group_count] = false
             else
                 local val = gen_cache[key] or ""
                 if val ~= "" then
-                    cur_items[#cur_items + 1] = val
+                    cur_count = cur_count + 1
+                    cur_items[cur_count] = val
                     if key == "title" then
                         cur_has_title = true
                     end
@@ -614,80 +759,82 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
         end
     end
 
-    if #cur_items > 0 then
-        groups[#groups + 1] = {
-            text = table.concat(cur_items, h_settings.item_separator),
-            has_title = cur_has_title,
-        }
+    if cur_count > 0 then
+        group_count = group_count + 1
+        group_texts[group_count] = concat(cur_items, sep, 1, cur_count)
+        group_has_title[group_count] = cur_has_title
+    end
+
+    for i = group_count + 1, #group_texts do
+        group_texts[i] = nil
+        group_has_title[i] = nil
+    end
+    for i = cur_count + 1, #cur_items do
+        cur_items[i] = nil
     end
 
     local left_margin = side_margin
     local right_margin = side_margin
     if h_settings.follow_book_margins and view.document and view.document.getPageMargins then
         local pm = view.document:getPageMargins()
-        left_margin = pm.left or side_margin
-        right_margin = pm.right or side_margin
+        if pm then
+            left_margin = pm.left or side_margin
+            right_margin = pm.right or side_margin
+        end
     end
-    local avail_width = math.max(0, screen_width - left_margin - right_margin)
+    local avail_width = max(0, screen_width - left_margin - right_margin)
 
     local face = Font:getFace(HEADER_FONT_FACE, font_size)
     local slot_idx = 0
     local total_text_w = 0
     local max_text_h = 0
     local spacer_count = 0
-    local layout_tokens = {}
+    local layout_tokens = cache.layout_tokens
+    local token_count = 0
 
-    for i = 1, #groups do
-        local g = groups[i]
-        if g == "spacer" then
+    for i = 1, group_count do
+        local g_text = group_texts[i]
+        if not g_text then
             spacer_count = spacer_count + 1
-            layout_tokens[#layout_tokens + 1] = "spacer"
+            token_count = token_count + 1
+            layout_tokens[token_count] = "spacer"
         else
             local pct_limit = 48
-            if g.has_title then
-                pct_limit = math.max(10, (h_settings.title_max_width or 100) - 5)
+            if group_has_title[i] then
+                pct_limit = max(10, (h_settings.title_max_width or 100) - 5)
             end
-            local max_w = math.floor(avail_width * pct_limit / 100)
-            local fitted = fitText(g.text, max_w, face, font_bold)
-            if fitted ~= "" then
+            local max_w = floor(avail_width * pct_limit / 100)
+            local slot = getOrCreateTextSlot(cache, slot_idx + 1, g_text, max_w, face, font_bold)
+            if slot then
                 slot_idx = slot_idx + 1
-                local slot = getOrCreateTextSlot(cache, slot_idx, fitted, face, font_bold)
                 total_text_w = total_text_w + slot.size.w
                 if slot.size.h > max_text_h then
                     max_text_h = slot.size.h
                 end
-                layout_tokens[#layout_tokens + 1] = slot.widget
+                token_count = token_count + 1
+                layout_tokens[token_count] = slot
             end
         end
     end
 
+    for i = token_count + 1, #layout_tokens do
+        layout_tokens[i] = nil
+    end
     trimUnusedSlots(cache, slot_idx)
 
-    local horiz_children = {}
-    if spacer_count > 0 then
-        local spacer_w = math.max(0, (avail_width - total_text_w) / spacer_count)
-        for i = 1, #layout_tokens do
-            local tok = layout_tokens[i]
-            if tok == "spacer" then
-                horiz_children[#horiz_children + 1] = HorizontalSpan:new{ width = spacer_w }
-            else
-                horiz_children[#horiz_children + 1] = tok
-            end
-        end
-    else
-        for i = 1, #layout_tokens do
-            horiz_children[#horiz_children + 1] = layout_tokens[i]
-        end
-        local rem = avail_width - total_text_w
-        if rem > 0 then
-            horiz_children[#horiz_children + 1] = HorizontalSpan:new{ width = rem }
+    local draw_x = x + left_margin
+    local spacer_w = spacer_count > 0 and max(0, (avail_width - total_text_w) / spacer_count) or 0
+    for i = 1, token_count do
+        local tok = layout_tokens[i]
+        if tok == "spacer" then
+            draw_x = draw_x + spacer_w
+        else
+            local draw_y = y + top_padding + floor((max_text_h - tok.size.h) / 2)
+            tok.widget:paintTo(bb, floor(draw_x), draw_y)
+            draw_x = draw_x + tok.size.w
         end
     end
 
-    local vert_children = {
-        VerticalSpan:new{ width = top_padding },
-        HorizontalGroup:new(horiz_children),
-    }
     local total_h = max_text_h + top_padding
 
     if show_pb and avail_width > 0 then
@@ -695,19 +842,19 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
         local pageno = 1
         local pages = 1
         local mode = h_settings.progress_bar_mode or "book"
+        local footer = view.footer or (view.ui and view.ui.view and view.ui.view.footer)
 
-        if view.ui.view and view.ui.view.footer then
-            local f = view.ui.view.footer
-            pageno = (type(f.pageno) == "number" and f.pageno) or 1
-            pages = (type(f.pages) == "number" and f.pages > 0 and f.pages) or 1
-            pct = (type(f.percent_finished) == "number" and f.percent_finished) or (pageno / pages)
+        if footer then
+            pageno = (type(footer.pageno) == "number" and footer.pageno) or 1
+            pages = (type(footer.pages) == "number" and footer.pages > 0 and footer.pages) or getPageCount(view)
+            pct = (type(footer.percent_finished) == "number" and footer.percent_finished) or (pageno / pages)
         else
-            pageno = view.state.page or 1
-            pages = (view.ui.doc_settings and view.ui.doc_settings.data and view.ui.doc_settings.data.doc_pages) or 1
+            pageno = (view.state and view.state.page) or 1
+            pages = getPageCount(view)
             pct = pageno / pages
         end
 
-        if mode == "chapter" and view.ui.toc then
+        if mode == "chapter" and view.ui and view.ui.toc then
             local done = view.ui.toc:getChapterPagesDone(pageno)
             local total = view.ui.toc:getChapterPageCount(pageno)
             if done and total and total > 0 then
@@ -715,21 +862,21 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
             end
         end
 
+        if pct < 0 then
+            pct = 0
+        elseif pct > 1 then
+            pct = 1
+        end
+
         local pb = getOrUpdateProgressBar(cache, avail_width, pb_height, pct, h_settings, pages, view)
-        vert_children[#vert_children + 1] = VerticalSpan:new{ width = pb_margin }
-        vert_children[#vert_children + 1] = HorizontalGroup:new{
-            HorizontalSpan:new{ width = left_margin },
-            pb,
-            HorizontalSpan:new{ width = right_margin },
-        }
-        total_h = total_h + pb_margin + pb_height
+        local pb_size = pb:getSize()
+        local pb_actual_h = (pb_size and pb_size.h) or pb_height
+        pb:paintTo(bb, x + left_margin, y + top_padding + max_text_h + pb_margin)
+        total_h = total_h + pb_margin + pb_actual_h
     end
 
-    local header = CenterContainer:new{
-        dimen = Geom:new{ w = screen_width, h = total_h },
-        VerticalGroup:new(vert_children),
-    }
-    header:paintTo(bb, x, y)
+    cache.last_h = total_h
+    cache.last_w = screen_width
     return total_h
 end
 
@@ -738,23 +885,22 @@ local function saveHeaderSettings(settings, view)
     _cached_settings = settings
     G_reader_settings:saveSetting("custom_header", settings)
     if view then
-        if view._header_cache and view._header_cache.text_slots then
-            for i = 1, #view._header_cache.text_slots do
-                local s = view._header_cache.text_slots[i]
-                if s and s.widget then s.widget:free() end
-            end
-        end
-        if view._header_cache and view._header_cache.progress_bar then
-            view._header_cache.progress_bar:free()
-        end
-        view._header_cache = { text_slots = {} }
+        freeHeaderCache(view)
     end
 end
 
 local _ReaderView_paintTo_orig = ReaderView.paintTo
 
 ReaderView.paintTo = function(self, bb, x, y)
-    _ReaderView_paintTo_orig(self, bb, x, y)
+    if self._header_painting then
+        return _ReaderView_paintTo_orig(self, bb, x, y)
+    end
+    self._header_painting = true
+    local ok, err = pcall(_ReaderView_paintTo_orig, self, bb, x, y)
+    self._header_painting = false
+    if not ok then
+        error(err)
+    end
 
     local h_settings = getHeaderSettings()
     if not h_settings.enabled then
@@ -766,24 +912,74 @@ end
 
 local orig_ReaderView_onCloseDocument = ReaderView.onCloseDocument
 ReaderView.onCloseDocument = function(self, ...)
-    if self._header_cache then
-        local cache = self._header_cache
-        local slots = cache.text_slots
-        if slots then
-            for i = 1, #slots do
-                if slots[i] and slots[i].widget then
-                    slots[i].widget:free()
-                end
-            end
-        end
-        if cache.progress_bar then
-            cache.progress_bar:free()
-        end
-        self._header_cache = nil
-    end
+    freeHeaderCache(self)
     if orig_ReaderView_onCloseDocument then
         return orig_ReaderView_onCloseDocument(self, ...)
     end
+end
+
+local orig_ReaderView_onCloseWidget = ReaderView.onCloseWidget
+ReaderView.onCloseWidget = function(self, ...)
+    freeHeaderCache(self)
+    if orig_ReaderView_onCloseWidget then
+        return orig_ReaderView_onCloseWidget(self, ...)
+    end
+end
+
+local function dirtyHeaderStrip(view, item_a, item_b)
+    local h_settings = getHeaderSettings()
+    if not h_settings.enabled then
+        return
+    end
+    local items = h_settings.items
+    if not (hasItem(items, item_a) or (item_b and hasItem(items, item_b))) then
+        return
+    end
+    local dialog = view.dialog or (view.ui and view.ui.dialog)
+    if dialog then
+        local cache = view._header_cache
+        local h = cache and cache.last_h
+        if h and h > 0 then
+            UIManager:setDirty(dialog, "ui", Geom:new{
+                x = 0,
+                y = 0,
+                w = Screen:getWidth(),
+                h = h,
+            })
+        else
+            UIManager:setDirty(dialog, "ui")
+        end
+    end
+end
+
+local orig_ReaderView_onFrontlightStateChanged = ReaderView.onFrontlightStateChanged
+ReaderView.onFrontlightStateChanged = function(self, ...)
+    local res
+    if orig_ReaderView_onFrontlightStateChanged then
+        res = orig_ReaderView_onFrontlightStateChanged(self, ...)
+    end
+    dirtyHeaderStrip(self, "frontlight", "frontlight_warmth")
+    return res
+end
+
+local orig_ReaderView_onCharging = ReaderView.onCharging
+ReaderView.onCharging = function(self, ...)
+    local res
+    if orig_ReaderView_onCharging then
+        res = orig_ReaderView_onCharging(self, ...)
+    end
+    dirtyHeaderStrip(self, "battery")
+    return res
+end
+
+local orig_ReaderView_onNotCharging = ReaderView.onNotCharging
+ReaderView.onNotCharging = function(self, ...)
+    local res
+    if orig_ReaderView_onNotCharging then
+        res = orig_ReaderView_onNotCharging(self, ...)
+    end
+    dirtyHeaderStrip(self, "battery")
+    return res
 end
 
 -- Menu integration
@@ -833,20 +1029,21 @@ function ReaderMenu:setUpdateItemTable()
                                 text = _("Save"),
                                 is_enter_default = true,
                                 callback = function()
-                                    local txt = dlg:getInputText()
-                                    if txt and txt ~= "" then
-                                        if not validateHexColor(txt) then
+                                    local raw = dlg:getInputText()
+                                    local txt = normalizeHexColor(raw)
+                                    if not txt then
+                                        if raw and raw:match("%S") then
                                             UIManager:show(require("ui/widget/infomessage"):new{
                                                 text = _("Invalid color format. Use #RGB or #RRGGBB."),
                                             })
-                                            return
                                         end
-                                        s[key] = txt
-                                        saveHeaderSettings(s, self.view)
-                                        menu_inst:updateItems()
-                                        refreshView()
-                                        UIManager:close(dlg)
+                                        return
                                     end
+                                    s[key] = txt
+                                    saveHeaderSettings(s, self.view)
+                                    menu_inst:updateItems()
+                                    refreshView()
+                                    UIManager:close(dlg)
                                 end,
                             },
                         },
@@ -994,9 +1191,9 @@ function ReaderMenu:setUpdateItemTable()
                     or key == "pages_left_book" or key == "pages_left" or key == "chapter_progress"
                     or key == "book_time_to_read" or key == "chapter_time_to_read"
                     or key == "frontlight" or key == "frontlight_warmth"
-                    or key == "mem_usage" or key == "bookmark_count" or key == "author")
+                    or key == "mem_usage" or key == "bookmark_count")
 
-                if has_icon_toggle or key == "title" then
+                if has_icon_toggle or key == "title" or key == "author" then
                     local item_sub = {
                         {
                             text = _("Enable/disable item"),
@@ -1155,7 +1352,7 @@ function ReaderMenu:setUpdateItemTable()
             sep_items[#sep_items + 1] = {
                 text_func = function()
                     if style == "  " then
-                        return "Double space"
+                        return _("Double space")
                     elseif style == "custom" then
                         return T(_("Custom: '%1'"), getHeaderSettings().custom_separator)
                     end
@@ -1197,7 +1394,7 @@ function ReaderMenu:setUpdateItemTable()
                                 text = _("Set separator"),
                                 is_enter_default = true,
                                 callback = function()
-                                    s.custom_separator = dlg:getInputText()
+                                    s.custom_separator = dlg:getInputText() or ""
                                     saveHeaderSettings(s, self.view)
                                     UIManager:close(dlg)
                                     menu_inst:updateItems()

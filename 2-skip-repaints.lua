@@ -1,14 +1,19 @@
 -- Keep previous screen visible during initial book loading
 
 local UIManager = require("ui/uimanager")
+local time = require("ui/time")
 
-local start_time = os.time()
 local SKIP_SECONDS = 15
+local deadline = time.now() + time.s(SKIP_SECONDS)
 
-UIManager.forceRePaint = (function(orig)
-    return function(...)
-        if os.time() - start_time >= SKIP_SECONDS then
-            return orig(...)
+local orig = UIManager.forceRePaint
+local wrapped
+wrapped = function(self, ...)
+    if time.now() >= deadline then
+        if UIManager.forceRePaint == wrapped then
+            UIManager.forceRePaint = orig
         end
+        return orig(self, ...)
     end
-end)(UIManager.forceRePaint)
+end
+UIManager.forceRePaint = wrapped

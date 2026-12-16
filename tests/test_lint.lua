@@ -1,0 +1,83 @@
+local mocks = require("tests.mocks")
+
+local EXPECTED_PATCHES = {
+    "2-auto-save-font-size.lua",
+    "2-disable-sticky-keys.lua",
+    "2-open-url.lua",
+    "2-pb-color-ratio-refresh.lua",
+    "2-pb-frontlight-sync.lua",
+    "2-reader-header.lua",
+    "2-reload-book-on-hyphen-change.lua",
+    "2-skip-repaints.lua",
+}
+
+local REMOVED_PATCHES = {
+    "2-pb-frontlight-sysfs.lua",
+    "2-pb-keep-boot-page.lua",
+}
+
+local function fileExists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+local function readAll(path)
+    local f = assert(io.open(path, "rb"))
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local M = {}
+
+function M.run()
+    local passed = 0
+    local function check(cond, msg)
+        if not cond then
+            error("LINT FAIL: " .. msg, 2)
+        end
+        passed = passed + 1
+    end
+
+    for _, name in ipairs(REMOVED_PATCHES) do
+        check(not fileExists(mocks.REPO_ROOT .. "/" .. name), "deprecated patch still exists: " .. name)
+    end
+
+    for _, name in ipairs(EXPECTED_PATCHES) do
+        local fullpath = mocks.REPO_ROOT .. "/" .. name
+        check(fileExists(fullpath), "missing patch: " .. name)
+
+        local chunk, err = loadfile(fullpath)
+        check(chunk ~= nil, "syntax error in " .. name .. ": " .. tostring(err))
+
+        -- Verify zero global variable leaks when loading patch under strict _G metatable
+        mocks.reset()
+        local leaked = {}
+        local orig_mt = getmetatable(_G)
+        setmetatable(_G, {
+            __newindex = function(t, k, v)
+                table.insert(leaked, tostring(k))
+                rawset(t, k, v)
+            end,
+        })
+        local ok_exec, exec_err = pcall(mocks.loadPatch, name)
+        setmetatable(_G, orig_mt)
+
+        check(ok_exec, "runtime load error in " .. name .. ": " .. tostring(exec_err))
+        check(#leaked == 0, "global variable leak in " .. name .. ": " .. table.concat(leaked, ", "))
+    end
+
+    local sync_src = readAll(mocks.REPO_ROOT .. "/2-pb-frontlight-sync.lua")
+    check(sync_src:match("POLL_INTERVAL_SEC%s*=%s*2%.0") ~= nil, "2-pb-frontlight-sync.lua must preserve POLL_INTERVAL_SEC = 2.0")
+
+    local skip_src = readAll(mocks.REPO_ROOT .. "/2-skip-repaints.lua")
+    check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
+
+    print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
+end
+
+return M
