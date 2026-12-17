@@ -83,7 +83,10 @@ function M.run()
     check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
 
     local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
-    check(s2pb_src:match("netagent%s+net%s+off") == nil, "2-pb-send-to-pocketbook.lua must never call netagent net off")
+    check(s2pb_src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,
+        "2-pb-send-to-pocketbook.lua must start netagent net on detached in background")
+    check(s2pb_src:match('" net off >/dev/null 2>&1"') ~= nil,
+        "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
     check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))

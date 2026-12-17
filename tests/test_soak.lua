@@ -37,9 +37,13 @@ local function clearMockLogs(state)
     state.closed_widgets = {}
     state.events_handled = {}
     state.exec_calls = {}
+    state.sleep_durations = {}
 end
 
 local function gcAndMemKB()
+    if jit then
+        jit.flush()
+    end
     collectgarbage("collect")
     collectgarbage("collect")
     return collectgarbage("count")
@@ -246,6 +250,7 @@ function M.run(cycles)
         -- Periodic Send-to-PocketBook sync cycle
         if i % 20 == 0 then
             fm_menu:onPBSendToPocketBookSync()
+            mocks.advanceTime(2.0)
         end
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full

@@ -566,9 +566,9 @@ function M.run()
             return false
         end
 
-        local function hasExecCall(state, needle)
+        local function hasExecCall(state, needle, exact)
             for _, cmd in ipairs(state.exec_calls) do
-                if cmd:find(needle, 1, true) then
+                if exact and cmd == needle or not exact and cmd:find(needle, 1, true) then
                     return true
                 end
             end
@@ -618,7 +618,7 @@ function M.run()
                 "menu item populated on both menus")
         end
 
-        -- 9c. Happy path when Wi-Fi off + refreshes active FileManager on success
+        -- 9c. Happy path when Wi-Fi off + tickAfterNext deferral + standby hold on 2s toast
         do
             local state, _, reader_menu = setupPatch({ wifi_on = false, wifi_connected = false })
 
@@ -628,23 +628,38 @@ function M.run()
             }
 
             check(reader_menu:onPBSendToPocketBookSync() == true, "Dispatcher event handler returns true")
-            check(hasInkviewCall(state, "WiFiPower", 1) and hasInkviewCall(state, "NetConnect"),
-                "powers Wi-Fi on and connects via inkview")
-            check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app >/dev/null 2>&1"), "executes send_to_pb.app")
-            check(hasInkviewCall(state, "NetDisconnect") and hasInkviewCall(state, "WiFiPower", 0),
-                "disconnects and powers Wi-Fi radio down")
+            check(#state.shown_widgets == 1 and state.shown_widgets[1].text == "Syncing Send-to-PocketBook…"
+                and state.counts.force_repaint == 0 and #state.exec_calls == 0,
+                "shows syncing banner and defers sync via tickAfterNext without forceRePaint")
+
+            mocks.advanceTime(0)
+            check(hasInkviewCall(state, "WiFiPower", 1)
+                and hasExecCall(state, "/ebrmain/bin/netagent net on </dev/null >/dev/null 2>&1 &", true)
+                and #state.sleep_durations == 1 and state.sleep_durations[1] == 1
+                and hasInkviewCall(state, "NetConnect"),
+                "powers radio, starts netagent net on detached, sleeps 1s, and connects")
+            check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app >/dev/null 2>&1", true), "executes send_to_pb.app")
+            check(hasInkviewCall(state, "NetDisconnect")
+                and hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
+                and hasExecCall(state, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true),
+                "runs full synchronous PocketBook Wi-Fi teardown")
             check(state.wifi_on == false and state.wifi_connected == false, "Wi-Fi off after sync")
-            check(hasExecCall(state, "/ebrmain/bin/netagent wifi off"), "runs netagent wifi off")
-            check(not hasExecCall(state, "netagent net off"), "never calls netagent net off")
-            check(state.counts.force_repaint >= 1 and #state.closed_widgets == 1, "paints and closes status banner")
+            check(#state.closed_widgets == 1, "closes status banner")
             check(fm_refreshes == 1, "refreshes active FileManager on sync success")
 
             local toast = state.shown_widgets[#state.shown_widgets]
-            check(toast.timeout == 5 and toast.text == "Send-to-PocketBook sync succeeded",
-                "shows 5s success toast")
+            check(toast.timeout == 2 and toast.text == "Send-to-PocketBook sync succeeded",
+                "shows 2s success toast")
+            check(state.standby_prevent_count == 1 and #state.tasks == 1,
+                "holds standby off and schedules toast timeout")
+
+            mocks.advanceTime(2.0)
+            check(#state.closed_widgets == 2 and state.standby_prevent_count == 0 and #state.tasks == 0,
+                "closes toast and releases standby hold after 2s timeout")
         end
 
-        -- 9d. Already-connected Wi-Fi unschedules keepWifiAlive and still powers off radio + refreshes FM
+        -- 9d. Already-connected Wi-Fi skips net on, unschedules keepWifiAlive, and early dismissal cleans up
         do
             local state, fm_menu = setupPatch({ wifi_on = true, wifi_connected = true })
             require("ui/network/manager"):turnOnWifi()
@@ -657,14 +672,31 @@ function M.run()
             }
 
             fm_menu.menu_items.pb_send_to_pocketbook_sync.callback()
-            check(not hasInkviewCall(state, "NetConnect"), "skips NetConnect when already connected")
-            check(#state.tasks == 0 and state.wifi_disable_calls == 1 and hasInkviewCall(state, "WiFiPower", 0)
-                and hasExecCall(state, "/ebrmain/bin/netagent wifi off"),
-                "unschedules keepWifiAlive and powers off pre-connected Wi-Fi")
+            mocks.advanceTime(0)
+            check(not hasExecCall(state, "netagent net on") and #state.sleep_durations == 0
+                and not hasInkviewCall(state, "NetConnect"),
+                "skips netagent net on, sleep, and NetConnect when already connected")
+            check(state.wifi_disable_calls == 1
+                and hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
+                and hasExecCall(state, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true),
+                "runs full synchronous teardown on pre-connected Wi-Fi")
+            check(#state.tasks == 1 and state.tasks[1].sec == 2 and state.standby_prevent_count == 1,
+                "unschedules keepWifiAlive and keeps only toast timeout with standby held")
             check(refreshes == 1, "refreshes active FileManager after sync")
+
+            local UIManager = require("ui/uimanager")
+            local toast = state.shown_widgets[#state.shown_widgets]
+            UIManager:close(toast)
+            check(#state.tasks == 0 and state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
+                "early toast close unschedules timeout and releases standby once")
+
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
+                "timeout does not fire or double-release standby after early close")
         end
 
-        -- 9e. NetConnect failure and send_to_pb.app failure paths do not refresh FM
+        -- 9e. NetConnect failure and send_to_pb.app failure paths run full teardown and release standby
         do
             local state, fm_menu = setupPatch({ wifi_on = false, net_connect_ret = -11 })
             local refreshes = 0
@@ -673,12 +705,19 @@ function M.run()
             }
 
             fm_menu.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
             check(not hasExecCall(state, "send_to_pb.app"), "skips send_to_pb.app on NetConnect failure")
-            check(hasInkviewCall(state, "NetDisconnect") and hasInkviewCall(state, "WiFiPower", 0)
-                and hasExecCall(state, "/ebrmain/bin/netagent wifi off"),
-                "still powers Wi-Fi radio down after NetConnect failure")
-            check(refreshes == 0 and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi",
-                "shows Wi-Fi failure toast without refreshing FileManager")
+            check(hasInkviewCall(state, "NetDisconnect")
+                and hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
+                and hasExecCall(state, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true),
+                "runs full synchronous teardown after NetConnect failure")
+            check(refreshes == 0 and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi"
+                and state.standby_prevent_count == 1,
+                "shows Wi-Fi failure toast with standby held and skips FileManager refresh")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "releases standby after Wi-Fi failure toast expires")
 
             local state_err, fm_err = setupPatch({ wifi_on = true, wifi_connected = true })
             local err_refreshes = 0
@@ -690,9 +729,17 @@ function M.run()
             end
 
             fm_err.menu_items.pb_send_to_pocketbook_sync.callback()
-            check(err_refreshes == 0 and hasInkviewCall(state_err, "WiFiPower", 0)
-                and state_err.shown_widgets[#state_err.shown_widgets].text == "Send-to-PocketBook sync failed",
-                "shows sync failure toast and powers off Wi-Fi on non-zero exit")
+            mocks.advanceTime(0)
+            check(err_refreshes == 0
+                and hasExecCall(state_err, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state_err, "WiFiPower", 0)
+                and hasExecCall(state_err, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true)
+                and state_err.shown_widgets[#state_err.shown_widgets].text == "Send-to-PocketBook sync failed"
+                and state_err.standby_prevent_count == 1,
+                "shows sync failure toast with standby held and runs full teardown on non-zero exit")
+            mocks.advanceTime(2.0)
+            check(state_err.standby_prevent_count == 0 and #state_err.tasks == 0,
+                "releases standby after sync failure toast expires")
         end
     end
 

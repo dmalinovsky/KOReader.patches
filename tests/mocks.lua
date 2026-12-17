@@ -221,6 +221,7 @@ function M.reset(opts)
         wait_event_handler = nil,
         exec_calls = {},
         exec_handler = nil,
+        sleep_durations = {},
         dispatcher_actions = {},
         counts = {
             text_new = 0,
@@ -350,6 +351,9 @@ function M.reset(opts)
 
     package.preload["ffi/util"] = function()
         return {
+            sleep = function(sec)
+                table.insert(state.sleep_durations, sec)
+            end,
             template = function(fmt, ...)
                 local args = { ... }
                 return (tostring(fmt):gsub("%%(%d+)", function(idx)
@@ -503,6 +507,16 @@ function M.reset(opts)
             end
         end
     end
+    function UIManager:nextTick(fn, ...)
+        return self:scheduleIn(0, fn, ...)
+    end
+    function UIManager:tickAfterNext(fn, ...)
+        local wrapper = function(...)
+            self:nextTick(fn, ...)
+        end
+        self:nextTick(wrapper, ...)
+        return wrapper
+    end
     function UIManager:broadcastEvent(ev)
         local method = "on" .. tostring(ev.name)
         for _, listener in ipairs(state.listeners) do
@@ -520,9 +534,25 @@ function M.reset(opts)
     end
     function UIManager:show(widget)
         table.insert(state.shown_widgets, widget)
+        if widget and widget.timeout then
+            widget._timeout_func = function()
+                widget._timeout_func = nil
+                UIManager:close(widget)
+            end
+            UIManager:scheduleIn(widget.timeout, widget._timeout_func)
+        end
     end
     function UIManager:close(widget)
         table.insert(state.closed_widgets, widget)
+        if widget and widget._timeout_func then
+            UIManager:unschedule(widget._timeout_func)
+            widget._timeout_func = nil
+        end
+        if widget and widget.dismiss_callback then
+            local cb = widget.dismiss_callback
+            widget.dismiss_callback = nil
+            cb()
+        end
     end
     function UIManager:forceRePaint(...)
         state.counts.force_repaint = state.counts.force_repaint + 1

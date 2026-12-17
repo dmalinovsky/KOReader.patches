@@ -11,10 +11,12 @@ local _ = require("gettext")
 local SEND_TO_PB_BIN = "/ebrmain/bin/send_to_pb.app"
 local NETAGENT_BIN = "/ebrmain/bin/netagent"
 local MENU_ITEM_ID = "pb_send_to_pocketbook_sync"
-local TOAST_TIMEOUT_S = 5
+local NET_ON_WAIT_S = 1
+local TOAST_TIMEOUT_S = 2
 
 local InfoMessage
 local NetworkMgr
+local ffiutil
 local inkview
 local keepWifiAlive
 
@@ -24,6 +26,7 @@ local function loadRuntimeDeps()
     end
     InfoMessage = require("ui/widget/infomessage")
     NetworkMgr = require("ui/network/manager")
+    ffiutil = require("ffi/util")
     inkview = require("ffi/inkview")
     keepWifiAlive = require("userpatch").getUpValue(NetworkMgr.turnOnWifi, "keepWifiAlive")
 end
@@ -44,20 +47,18 @@ local function powerOffWifi(was_connected)
     else
         inkview.NetDisconnect()
     end
+    os.execute(NETAGENT_BIN .. " net off >/dev/null 2>&1")
     inkview.WiFiPower(0)
-    os.execute(NETAGENT_BIN .. " wifi off >/dev/null 2>&1 &")
+    os.execute(NETAGENT_BIN .. " wifi off >/dev/null 2>&1")
 end
 
-local function syncSendToPocketBook()
-    loadRuntimeDeps()
-    local status_msg = InfoMessage:new{ text = _("Syncing Send-to-PocketBook…") }
-    UIManager:show(status_msg)
-    UIManager:forceRePaint()
-
+local function runSync(status_msg)
     local was_connected = NetworkMgr:isConnected()
     local connected = was_connected
     if not connected then
         inkview.WiFiPower(1)
+        os.execute(NETAGENT_BIN .. " net on </dev/null >/dev/null 2>&1 &")
+        ffiutil.sleep(NET_ON_WAIT_S)
         connected = (inkview.NetConnect(nil) == 0)
     end
 
@@ -82,7 +83,21 @@ local function syncSendToPocketBook()
     else
         text = _("Send-to-PocketBook sync failed")
     end
-    UIManager:show(InfoMessage:new{ text = text, timeout = TOAST_TIMEOUT_S })
+    UIManager:preventStandby()
+    UIManager:show(InfoMessage:new{
+        text = text,
+        timeout = TOAST_TIMEOUT_S,
+        dismiss_callback = function()
+            UIManager:allowStandby()
+        end,
+    })
+end
+
+local function syncSendToPocketBook()
+    loadRuntimeDeps()
+    local status_msg = InfoMessage:new{ text = _("Syncing Send-to-PocketBook…") }
+    UIManager:show(status_msg)
+    UIManager:tickAfterNext(runSync, status_msg)
 end
 
 local function registerDispatcherAction()
