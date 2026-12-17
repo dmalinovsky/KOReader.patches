@@ -228,9 +228,18 @@ function M.run(cycles)
         -- Hyphenation reload
         ReaderUserHyph.loadUserDictionary(hyph_inst, (i % 2) == 0)
 
-        -- Frontlight poll + battery charging broadcast events
+        -- Frontlight poll + periodic autostandby wake burst + battery charging broadcast events
         state.inkview_state.fl_enabled = i % 2
         mocks.advanceTime(2.0)
+        if i % 10 == 5 then
+            state.wait_event_handler = function()
+                state.boot_offset_us = state.boot_offset_us + 5000000
+                return nil
+            end
+            Device.input:waitEvent(0, 0)
+            state.wait_event_handler = nil
+            mocks.advanceTime(2.0)
+        end
         state.battery.charging = (i % 2) == 0
         UIManager:broadcastEvent(Event:new(state.battery.charging and "Charging" or "NotCharging"))
 
@@ -303,6 +312,8 @@ function M.run(cycles)
             state.counts.bb_copy, state.counts.bb_free))
     check(tasks_before_shutdown == 1,
         string.format("expected 1 active poll timer before shutdown, got %d", tasks_before_shutdown))
+    check(state.standby_prevent_count == 0,
+        string.format("expected 0 active standby holds before shutdown, got %d", state.standby_prevent_count))
     check(#menu_order.setting == 3,
         string.format("expected 3 header entries in menu_order.setting, got %d", #menu_order.setting))
     check(#menu_order.tools == 3 and #fm_menu_order.tools == 3,

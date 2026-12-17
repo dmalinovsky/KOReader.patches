@@ -187,6 +187,7 @@ function M.reset(opts)
 
     local state = {
         now_us = 0,
+        boot_offset_us = 0,
         os_time = opts.os_time or 1700000000,
         tasks = {},
         listeners = {},
@@ -216,6 +217,8 @@ function M.reset(opts)
         wifi_connected = opts.wifi_connected == true,
         net_connect_ret = opts.net_connect_ret or 0,
         wifi_disable_calls = 0,
+        standby_prevent_count = 0,
+        wait_event_handler = nil,
         exec_calls = {},
         exec_handler = nil,
         dispatcher_actions = {},
@@ -236,6 +239,8 @@ function M.reset(opts)
             after_resume = 0,
             screen_close = 0,
             uimanager_quit = 0,
+            prevent_standby = 0,
+            allow_standby = 0,
         },
         scale_factor = opts.scale_factor or 2,
     }
@@ -440,6 +445,7 @@ function M.reset(opts)
         local SCALE = 1000000
         return {
             now = function() return state.now_us end,
+            boottime_or_realtime = function() return state.now_us + state.boot_offset_us end,
             s = function(v) return math.floor(v * SCALE + 0.5) end,
             ms = function(v) return math.floor(v * 1000 + 0.5) end,
             us = function(v) return math.floor(v + 0.5) end,
@@ -524,6 +530,15 @@ function M.reset(opts)
     end
     function UIManager:quit(...)
         state.counts.uimanager_quit = state.counts.uimanager_quit + 1
+    end
+    function UIManager:preventStandby()
+        state.standby_prevent_count = state.standby_prevent_count + 1
+        state.counts.prevent_standby = state.counts.prevent_standby + 1
+    end
+    function UIManager:allowStandby()
+        assert(state.standby_prevent_count > 0, "allowStandby called with standby_prevent_count == 0")
+        state.standby_prevent_count = state.standby_prevent_count - 1
+        state.counts.allow_standby = state.counts.allow_standby + 1
     end
     package.preload["ui/uimanager"] = function() return UIManager end
 
@@ -645,6 +660,12 @@ function M.reset(opts)
         for _, h in ipairs(self.adjust_hooks) do
             h.fn(self, ev, h.params)
         end
+    end
+    function input_obj:waitEvent(now, deadline)
+        if state.wait_event_handler then
+            return state.wait_event_handler(self, now, deadline)
+        end
+        return nil
     end
 
     Device = {

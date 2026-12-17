@@ -125,6 +125,83 @@ function M.run()
         local before_poll_sc = state.counts.state_changed
         mocks.advanceTime(2.0)
         check(state.counts.state_changed == before_poll_sc, "no duplicate stateChanged after resume resync")
+
+        local function simulateAutostandbyWake(sec, ret_events, on_wake)
+            state.wait_event_handler = function()
+                state.boot_offset_us = state.boot_offset_us + math.floor(sec * 1000000 + 0.5)
+                if on_wake then
+                    on_wake()
+                end
+                return ret_events
+            end
+            local evs = Device.input:waitEvent(0, 0)
+            state.wait_event_handler = nil
+            return evs
+        end
+
+        -- 1. Immediate toggle during autostandby wake
+        local sc = state.counts.state_changed
+        simulateAutostandbyWake(10.0, nil, function()
+            state.inkview_state.fl_enabled = 0
+        end)
+        check(state.counts.state_changed == sc + 1, "autostandby wake detects immediate frontlight off toggle")
+        check(powerd.is_fl_on == false, "autostandby wake updates powerd.is_fl_on")
+        check(state.standby_prevent_count == 0, "immediate wake detection does not hold standby")
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "immediate wake detection schedules normal 2.0s poll")
+
+        -- 2. Delayed long-press toggle caught by wake burst
+        sc = state.counts.state_changed
+        simulateAutostandbyWake(10.0, nil)
+        check(state.counts.state_changed == sc, "eventless wake without change does not fire stateChanged yet")
+        check(state.standby_prevent_count == 1, "eventless wake holds standby during burst")
+        check(#state.tasks == 1 and state.tasks[1].sec == 0.5, "eventless wake arms 0.5s burst poll")
+        mocks.advanceTime(0.5)
+        check(state.counts.state_changed == sc, "first burst tick waits while toggle in progress")
+        check(state.standby_prevent_count == 1, "standby stays held while burst active")
+        state.inkview_state.fl_enabled = 1
+        mocks.advanceTime(0.5)
+        check(state.counts.state_changed == sc + 1, "delayed toggle detected at 1.0s burst tick")
+        check(powerd.is_fl_on == true, "delayed toggle updates powerd.is_fl_on")
+        check(state.standby_prevent_count == 0, "delayed detection releases standby early")
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "delayed detection restores 2.0s poll")
+
+        -- 3. False wake (no toggle) expires cleanly after 4 burst checks
+        sc = state.counts.state_changed
+        simulateAutostandbyWake(10.0, nil)
+        check(state.standby_prevent_count == 1, "false wake holds standby")
+        mocks.advanceTime(2.0)
+        check(state.counts.state_changed == sc, "false wake does not emit spurious stateChanged")
+        check(state.standby_prevent_count == 0, "false wake releases standby after burst expires")
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "false wake restores 2.0s poll")
+
+        -- 4. Input-event wake does not hold standby
+        sc = state.counts.state_changed
+        local evs = simulateAutostandbyWake(10.0, { "Tap" })
+        check(evs and evs[1] == "Tap", "waitEvent preserves returned input events")
+        check(state.standby_prevent_count == 0, "input-event wake does not hold standby")
+        check(state.counts.state_changed == sc and #state.tasks == 1 and state.tasks[1].sec == 2.0,
+            "input-event wake leaves 2.0s schedule untouched")
+
+        -- 5. beforeSuspend mid-burst releases standby and ignores suspended wakes until afterResume
+        simulateAutostandbyWake(10.0, nil)
+        check(state.standby_prevent_count == 1, "pre-suspend wake burst armed")
+        powerd:beforeSuspend()
+        check(state.standby_prevent_count == 0 and #state.tasks == 0,
+            "beforeSuspend mid-burst releases standby and unschedules polling")
+        simulateAutostandbyWake(10.0, nil)
+        check(state.standby_prevent_count == 0 and #state.tasks == 0,
+            "eventless waitEvent while suspended does not start wake burst")
+        powerd:afterResume()
+        check(state.standby_prevent_count == 0 and #state.tasks == 1 and state.tasks[1].sec == 2.0,
+            "afterResume restores 2.0s poll cleanly")
+
+        -- 6. KOReader powerd:stateChanged() mid-burst releases standby cleanly
+        simulateAutostandbyWake(10.0, nil)
+        check(state.standby_prevent_count == 1, "burst armed before KOReader toggle")
+        state.inkview_state.fl_enabled = 0
+        powerd:stateChanged()
+        check(state.standby_prevent_count == 0, "powerd:stateChanged mid-burst releases standby")
+        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "powerd:stateChanged mid-burst restores 2.0s poll")
     end
 
     -- 2. 2-pb-color-ratio-refresh.lua
