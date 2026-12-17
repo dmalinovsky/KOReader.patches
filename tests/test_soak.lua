@@ -19,6 +19,7 @@ local PATCH_FILES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
+    "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
     "2-skip-repaints.lua",
@@ -35,6 +36,7 @@ local function clearMockLogs(state)
     state.shown_widgets = {}
     state.closed_widgets = {}
     state.events_handled = {}
+    state.exec_calls = {}
 end
 
 local function gcAndMemKB()
@@ -67,6 +69,8 @@ function M.run(cycles)
         h = 260,
         use_viewport = false,
         scale_factor = 2,
+        wifi_on = false,
+        wifi_connected = false,
         initial_settings = {
             custom_header = {
                 enabled = true,
@@ -101,10 +105,12 @@ function M.run(cycles)
     local Event = require("ui/event")
     local ReaderView = require("apps/reader/modules/readerview")
     local ReaderMenu = require("apps/reader/modules/readermenu")
+    local FileManagerMenu = require("apps/filemanager/filemanagermenu")
     local ReaderFont = require("apps/reader/modules/readerfont")
     local ReaderHighlight = require("apps/reader/modules/readerhighlight")
     local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
     local menu_order = require("ui/elements/reader_menu_order")
+    local fm_menu_order = require("ui/elements/filemanager_menu_order")
 
     -- Let 2-skip-repaints pass its 15s startup deadline and unhook cleanly
     local wrapped_force_repaint = UIManager.forceRePaint
@@ -157,6 +163,7 @@ function M.run(cycles)
         view.ui.dialog = view.dialog
 
         local menu = ReaderMenu:new{ menu_items = {}, view = view, ui = view.ui }
+        local fm_menu = FileManagerMenu:new{ menu_items = {} }
         local hl = {
             _highlight_buttons = {},
             onClose = function() end,
@@ -182,6 +189,7 @@ function M.run(cycles)
         weak_refs[toc] = true
         weak_refs[view] = true
         weak_refs[menu] = true
+        weak_refs[fm_menu] = true
         weak_refs[hl] = true
         weak_refs[hyph_inst] = true
         weak_refs[rf] = true
@@ -190,6 +198,7 @@ function M.run(cycles)
         state.listeners[listener_idx] = view
 
         menu:setUpdateItemTable()
+        fm_menu:setUpdateItemTable()
 
         -- Page turns exercising header text caching, progress bar, chapter markers, and mem_usage
         for turn = 1, turns_per_book do
@@ -224,6 +233,11 @@ function M.run(cycles)
         mocks.advanceTime(2.0)
         state.battery.charging = (i % 2) == 0
         UIManager:broadcastEvent(Event:new(state.battery.charging and "Charging" or "NotCharging"))
+
+        -- Periodic Send-to-PocketBook sync cycle
+        if i % 20 == 0 then
+            fm_menu:onPBSendToPocketBookSync()
+        end
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)
@@ -291,6 +305,9 @@ function M.run(cycles)
         string.format("expected 1 active poll timer before shutdown, got %d", tasks_before_shutdown))
     check(#menu_order.setting == 3,
         string.format("expected 3 header entries in menu_order.setting, got %d", #menu_order.setting))
+    check(#menu_order.tools == 3 and #fm_menu_order.tools == 3,
+        string.format("expected 3 tools entries in reader/fm menu order, got %d/%d",
+            #menu_order.tools, #fm_menu_order.tools))
 
     -- Shutdown cleanup check
     powerd:beforeSuspend()

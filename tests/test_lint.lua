@@ -6,6 +6,7 @@ local EXPECTED_PATCHES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
+    "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
     "2-skip-repaints.lua",
@@ -69,6 +70,10 @@ function M.run()
 
         check(ok_exec, "runtime load error in " .. name .. ": " .. tostring(exec_err))
         check(#leaked == 0, "global variable leak in " .. name .. ": " .. table.concat(leaked, ", "))
+        if name == "2-pb-send-to-pocketbook.lua" then
+            check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
+            check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+        end
     end
 
     local sync_src = readAll(mocks.REPO_ROOT .. "/2-pb-frontlight-sync.lua")
@@ -76,6 +81,10 @@ function M.run()
 
     local skip_src = readAll(mocks.REPO_ROOT .. "/2-skip-repaints.lua")
     check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
+
+    local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
+    check(s2pb_src:match("netagent%s+net%s+off") == nil, "2-pb-send-to-pocketbook.lua must never call netagent net off")
+    check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

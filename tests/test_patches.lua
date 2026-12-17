@@ -478,7 +478,148 @@ function M.run()
         check(UIManager.forceRePaint ~= wrapped, "forceRePaint self-unhooks after deadline")
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 8 patches", passed))
+    -- 9. 2-pb-send-to-pocketbook.lua
+    do
+        local function hasInkviewCall(state, fn, v)
+            for _, call in ipairs(state.inkview_calls) do
+                if call.fn == fn and (v == nil or call.v == v) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        local function hasExecCall(state, needle)
+            for _, cmd in ipairs(state.exec_calls) do
+                if cmd:find(needle, 1, true) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        local function setupPatch(opts)
+            local state = mocks.reset(opts)
+            mocks.loadPatch("2-pb-send-to-pocketbook.lua")
+            local fm_menu = require("apps/filemanager/filemanagermenu"):new{ menu_items = {} }
+            local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+            fm_menu:setUpdateItemTable()
+            reader_menu:setUpdateItemTable()
+            return state, fm_menu, reader_menu
+        end
+
+        -- 9a. Non-PocketBook device exits early without hooking menus
+        do
+            local state = mocks.reset({ is_pocketbook = false })
+            mocks.loadPatch("2-pb-send-to-pocketbook.lua")
+            local fm_menu = require("apps/filemanager/filemanagermenu"):new{ menu_items = {} }
+            fm_menu:setUpdateItemTable()
+            check(fm_menu.menu_items.pb_send_to_pocketbook_sync == nil, "non-PocketBook device skips menu item")
+            check(state.dispatcher_actions.pb_send_to_pocketbook_sync == nil, "non-PocketBook device skips Dispatcher action")
+        end
+
+        -- 9b. Menu placement, idempotency, and lazy Dispatcher registration
+        do
+            local state, fm_menu, reader_menu = setupPatch({ wifi_on = false })
+            local fm_order = require("ui/elements/filemanager_menu_order")
+            local reader_order = require("ui/elements/reader_menu_order")
+            check(state.dispatcher_actions.pb_send_to_pocketbook_sync ~= nil
+                and state.dispatcher_actions.pb_send_to_pocketbook_sync.event == "PBSendToPocketBookSync",
+                "Dispatcher action registered on menu init")
+
+            state.dispatcher_actions = {}
+            reader_menu:onDispatcherRegisterActions()
+            check(state.dispatcher_actions.pb_send_to_pocketbook_sync ~= nil, "onDispatcherRegisterActions registers action")
+
+            fm_menu:setUpdateItemTable()
+            reader_menu:setUpdateItemTable()
+            check(fm_order.tools[1] == "pb_send_to_pocketbook_sync" and fm_order.tools[2] == "----------------------------" and #fm_order.tools == 3,
+                "FileManager tools order inserts once before separator")
+            check(reader_order.tools[1] == "pb_send_to_pocketbook_sync" and reader_order.tools[2] == "----------------------------" and #reader_order.tools == 3,
+                "Reader tools order inserts once before separator")
+            check(fm_menu.menu_items.pb_send_to_pocketbook_sync ~= nil and reader_menu.menu_items.pb_send_to_pocketbook_sync ~= nil,
+                "menu item populated on both menus")
+        end
+
+        -- 9c. Happy path when Wi-Fi off + refreshes active FileManager on success
+        do
+            local state, _, reader_menu = setupPatch({ wifi_on = false, wifi_connected = false })
+
+            local fm_refreshes = 0
+            require("apps/filemanager/filemanager").instance = {
+                onRefresh = function() fm_refreshes = fm_refreshes + 1 end,
+            }
+
+            check(reader_menu:onPBSendToPocketBookSync() == true, "Dispatcher event handler returns true")
+            check(hasInkviewCall(state, "WiFiPower", 1) and hasInkviewCall(state, "NetConnect"),
+                "powers Wi-Fi on and connects via inkview")
+            check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app >/dev/null 2>&1"), "executes send_to_pb.app")
+            check(hasInkviewCall(state, "NetDisconnect") and hasInkviewCall(state, "WiFiPower", 0),
+                "disconnects and powers Wi-Fi radio down")
+            check(state.wifi_on == false and state.wifi_connected == false, "Wi-Fi off after sync")
+            check(hasExecCall(state, "/ebrmain/bin/netagent wifi off"), "runs netagent wifi off")
+            check(not hasExecCall(state, "netagent net off"), "never calls netagent net off")
+            check(state.counts.force_repaint >= 1 and #state.closed_widgets == 1, "paints and closes status banner")
+            check(fm_refreshes == 1, "refreshes active FileManager on sync success")
+
+            local toast = state.shown_widgets[#state.shown_widgets]
+            check(toast.timeout == 5 and toast.text == "Send-to-PocketBook sync succeeded",
+                "shows 5s success toast")
+        end
+
+        -- 9d. Already-connected Wi-Fi unschedules keepWifiAlive and still powers off radio + refreshes FM
+        do
+            local state, fm_menu = setupPatch({ wifi_on = true, wifi_connected = true })
+            require("ui/network/manager"):turnOnWifi()
+            state.inkview_calls = {}
+            check(#state.tasks == 1, "keepWifiAlive active before sync")
+
+            local refreshes = 0
+            require("apps/filemanager/filemanager").instance = {
+                onRefresh = function() refreshes = refreshes + 1 end,
+            }
+
+            fm_menu.menu_items.pb_send_to_pocketbook_sync.callback()
+            check(not hasInkviewCall(state, "NetConnect"), "skips NetConnect when already connected")
+            check(#state.tasks == 0 and state.wifi_disable_calls == 1 and hasInkviewCall(state, "WiFiPower", 0)
+                and hasExecCall(state, "/ebrmain/bin/netagent wifi off"),
+                "unschedules keepWifiAlive and powers off pre-connected Wi-Fi")
+            check(refreshes == 1, "refreshes active FileManager after sync")
+        end
+
+        -- 9e. NetConnect failure and send_to_pb.app failure paths do not refresh FM
+        do
+            local state, fm_menu = setupPatch({ wifi_on = false, net_connect_ret = -11 })
+            local refreshes = 0
+            require("apps/filemanager/filemanager").instance = {
+                onRefresh = function() refreshes = refreshes + 1 end,
+            }
+
+            fm_menu.menu_items.pb_send_to_pocketbook_sync.callback()
+            check(not hasExecCall(state, "send_to_pb.app"), "skips send_to_pb.app on NetConnect failure")
+            check(hasInkviewCall(state, "NetDisconnect") and hasInkviewCall(state, "WiFiPower", 0)
+                and hasExecCall(state, "/ebrmain/bin/netagent wifi off"),
+                "still powers Wi-Fi radio down after NetConnect failure")
+            check(refreshes == 0 and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi",
+                "shows Wi-Fi failure toast without refreshing FileManager")
+
+            local state_err, fm_err = setupPatch({ wifi_on = true, wifi_connected = true })
+            local err_refreshes = 0
+            require("apps/filemanager/filemanager").instance = {
+                onRefresh = function() err_refreshes = err_refreshes + 1 end,
+            }
+            state_err.exec_handler = function(cmd)
+                return cmd:find("send_to_pb.app", 1, true) and 256 or 0
+            end
+
+            fm_err.menu_items.pb_send_to_pocketbook_sync.callback()
+            check(err_refreshes == 0 and hasInkviewCall(state_err, "WiFiPower", 0)
+                and state_err.shown_widgets[#state_err.shown_widgets].text == "Send-to-PocketBook sync failed",
+                "shows sync failure toast and powers off Wi-Fi on non-zero exit")
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 9 patches", passed))
 end
 
 return M

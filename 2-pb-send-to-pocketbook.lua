@@ -1,0 +1,145 @@
+local Device = require("device")
+if not Device:isPocketBook() then
+    return
+end
+
+local FileManagerMenu = require("apps/filemanager/filemanagermenu")
+local ReaderMenu = require("apps/reader/modules/readermenu")
+local UIManager = require("ui/uimanager")
+local _ = require("gettext")
+
+local SEND_TO_PB_BIN = "/ebrmain/bin/send_to_pb.app"
+local NETAGENT_BIN = "/ebrmain/bin/netagent"
+local MENU_ITEM_ID = "pb_send_to_pocketbook_sync"
+local TOAST_TIMEOUT_S = 5
+
+local InfoMessage
+local NetworkMgr
+local inkview
+local keepWifiAlive
+
+local function loadRuntimeDeps()
+    if NetworkMgr then
+        return
+    end
+    InfoMessage = require("ui/widget/infomessage")
+    NetworkMgr = require("ui/network/manager")
+    inkview = require("ffi/inkview")
+    keepWifiAlive = require("userpatch").getUpValue(NetworkMgr.turnOnWifi, "keepWifiAlive")
+end
+
+local function refreshFileManager()
+    local FileManager = package.loaded["apps/filemanager/filemanager"]
+    if FileManager and FileManager.instance then
+        FileManager.instance:onRefresh()
+    end
+end
+
+local function powerOffWifi(was_connected)
+    if keepWifiAlive then
+        UIManager:unschedule(keepWifiAlive)
+    end
+    if was_connected then
+        NetworkMgr:disableWifi(nil, true)
+    else
+        inkview.NetDisconnect()
+    end
+    inkview.WiFiPower(0)
+    os.execute(NETAGENT_BIN .. " wifi off >/dev/null 2>&1 &")
+end
+
+local function syncSendToPocketBook()
+    loadRuntimeDeps()
+    local status_msg = InfoMessage:new{ text = _("Syncing Send-to-PocketBook…") }
+    UIManager:show(status_msg)
+    UIManager:forceRePaint()
+
+    local was_connected = NetworkMgr:isConnected()
+    local connected = was_connected
+    if not connected then
+        inkview.WiFiPower(1)
+        connected = (inkview.NetConnect(nil) == 0)
+    end
+
+    local ok = false
+    if connected then
+        local ret = os.execute(SEND_TO_PB_BIN .. " >/dev/null 2>&1")
+        ok = (ret == 0 or ret == true)
+    end
+
+    powerOffWifi(was_connected)
+    UIManager:close(status_msg)
+
+    if ok then
+        refreshFileManager()
+    end
+
+    local text
+    if not connected then
+        text = _("Failed to connect to Wi-Fi")
+    elseif ok then
+        text = _("Send-to-PocketBook sync succeeded")
+    else
+        text = _("Send-to-PocketBook sync failed")
+    end
+    UIManager:show(InfoMessage:new{ text = text, timeout = TOAST_TIMEOUT_S })
+end
+
+local function registerDispatcherAction()
+    require("dispatcher"):registerAction(MENU_ITEM_ID, {
+        category = "none",
+        event = "PBSendToPocketBookSync",
+        title = _("Send-to-PocketBook sync"),
+        general = true,
+    })
+end
+
+local function insertToolsItem(tools)
+    local sep_idx
+    for i, item in ipairs(tools) do
+        if item == MENU_ITEM_ID then
+            return
+        elseif not sep_idx and item == "----------------------------" then
+            sep_idx = i
+        end
+    end
+    if sep_idx then
+        table.insert(tools, sep_idx, MENU_ITEM_ID)
+    else
+        table.insert(tools, MENU_ITEM_ID)
+    end
+end
+
+local function hookMenu(MenuClass, order_module)
+    local orig_init = MenuClass.init
+    function MenuClass:init(...)
+        orig_init(self, ...)
+        registerDispatcherAction()
+    end
+
+    local orig_setUpdateItemTable = MenuClass.setUpdateItemTable
+    function MenuClass:setUpdateItemTable(...)
+        insertToolsItem(require(order_module).tools)
+        self.menu_items[MENU_ITEM_ID] = {
+            text = _("Send-to-PocketBook sync"),
+            callback = syncSendToPocketBook,
+        }
+        return orig_setUpdateItemTable(self, ...)
+    end
+
+    local orig_onDispatcherRegisterActions = MenuClass.onDispatcherRegisterActions
+    function MenuClass:onDispatcherRegisterActions(...)
+        if orig_onDispatcherRegisterActions then
+            orig_onDispatcherRegisterActions(self, ...)
+        end
+        registerDispatcherAction()
+    end
+
+    function MenuClass:onPBSendToPocketBookSync()
+        syncSendToPocketBook()
+        return true
+    end
+end
+
+hookMenu(FileManagerMenu, "ui/elements/filemanager_menu_order")
+hookMenu(ReaderMenu, "ui/elements/reader_menu_order")

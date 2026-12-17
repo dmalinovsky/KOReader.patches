@@ -6,6 +6,16 @@ pcall(ffi.cdef, "void *malloc(size_t size); void free(void *ptr);")
 
 local M = {}
 
+os.execute = function(cmd)
+    if M.state then
+        table.insert(M.state.exec_calls, cmd)
+        if M.state.exec_handler then
+            return M.state.exec_handler(cmd)
+        end
+    end
+    return 0
+end
+
 local function getRepoRoot()
     local src = debug.getinfo(1, "S").source or ""
     if src:sub(1, 1) == "@" then
@@ -33,6 +43,8 @@ local MOCKED_MODULES = {
     "ffi/linux_input_h",
     "ffi/blitbuffer",
     "ffi/util",
+    "userpatch",
+    "dispatcher",
     "ui/uimanager",
     "ui/time",
     "ui/event",
@@ -47,11 +59,14 @@ local MOCKED_MODULES = {
     "ui/widget/infomessage",
     "ui/widget/sortwidget",
     "ui/elements/reader_menu_order",
+    "ui/elements/filemanager_menu_order",
     "apps/reader/modules/readerview",
     "apps/reader/modules/readermenu",
     "apps/reader/modules/readerfont",
     "apps/reader/modules/readerhighlight",
     "apps/reader/modules/readeruserhyph",
+    "apps/filemanager/filemanagermenu",
+    "apps/filemanager/filemanager",
     "logger",
     "gettext",
     "util",
@@ -197,7 +212,13 @@ function M.reset(opts)
             charging = false,
             charged = false,
         },
-        wifi_on = true,
+        wifi_on = opts.wifi_on ~= false,
+        wifi_connected = opts.wifi_connected == true,
+        net_connect_ret = opts.net_connect_ret or 0,
+        wifi_disable_calls = 0,
+        exec_calls = {},
+        exec_handler = nil,
+        dispatcher_actions = {},
         counts = {
             text_new = 0,
             text_free = 0,
@@ -249,6 +270,20 @@ function M.reset(opts)
         SetFrontlightState = function(v) state.inkview_state.fl_state = v end,
         GetFrontlightColor = function() return state.inkview_state.fl_color end,
         SetFrontlightColor = function(v) state.inkview_state.fl_color = v end,
+        WiFiPower = function(v)
+            state.wifi_on = (v ~= 0)
+            table.insert(state.inkview_calls, { fn = "WiFiPower", v = v })
+        end,
+        NetConnect = function(name)
+            local ret = state.net_connect_ret or 0
+            state.wifi_connected = (ret == 0)
+            table.insert(state.inkview_calls, { fn = "NetConnect", name = name, ret = ret })
+            return ret
+        end,
+        NetDisconnect = function()
+            state.wifi_connected = false
+            table.insert(state.inkview_calls, { fn = "NetDisconnect" })
+        end,
         PartialUpdate = function(x, y, w, h)
             table.insert(state.inkview_calls, { fn = "PartialUpdate", x = x, y = y, w = w, h = h })
         end,
@@ -316,6 +351,34 @@ function M.reset(opts)
                     local v = args[tonumber(idx)]
                     return v ~= nil and tostring(v) or ""
                 end))
+            end,
+        }
+    end
+
+    package.preload["userpatch"] = function()
+        return {
+            getUpValue = function(func_obj, up_value_name)
+                if type(func_obj) ~= "function" then
+                    return nil
+                end
+                local idx = 1
+                while true do
+                    local name, val = debug.getupvalue(func_obj, idx)
+                    if not name then break end
+                    if name == up_value_name then
+                        return val, idx
+                    end
+                    idx = idx + 1
+                end
+            end,
+        }
+    end
+
+    package.preload["dispatcher"] = function()
+        return {
+            registerAction = function(_, name, val)
+                state.dispatcher_actions[name] = val
+                return true
             end,
         }
     end
@@ -417,12 +480,6 @@ function M.reset(opts)
         }
     end
 
-    package.preload["ui/network/manager"] = function()
-        return {
-            isWifiOn = function() return state.wifi_on end,
-        }
-    end
-
     local UIManager = {}
     function UIManager:scheduleIn(sec, fn, ...)
         table.insert(state.tasks, {
@@ -469,6 +526,42 @@ function M.reset(opts)
         state.counts.uimanager_quit = state.counts.uimanager_quit + 1
     end
     package.preload["ui/uimanager"] = function() return UIManager end
+
+    package.preload["ui/network/manager"] = function()
+        local NetworkMgr
+        local function keepWifiAlive()
+            UIManager:unschedule(keepWifiAlive)
+            if state.wifi_on then
+                UIManager:scheduleIn(30, keepWifiAlive)
+            end
+        end
+        NetworkMgr = {
+            turnOnWifi = function(_, complete_callback)
+                inkview_mock.WiFiPower(1)
+                inkview_mock.NetConnect(nil)
+                keepWifiAlive()
+                if complete_callback then
+                    complete_callback()
+                end
+            end,
+            isWifiOn = function()
+                return state.wifi_on
+            end,
+            isConnected = function()
+                return state.wifi_connected
+            end,
+            disableWifi = function(_, cb)
+                state.wifi_disable_calls = state.wifi_disable_calls + 1
+                state.wifi_connected = false
+                state.wifi_on = false
+                inkview_mock.NetDisconnect()
+                if cb then
+                    cb()
+                end
+            end,
+        }
+        return NetworkMgr
+    end
 
     local Screen = {
         full_bb = full_bb,
@@ -682,7 +775,10 @@ function M.reset(opts)
         }
     end
     package.preload["ui/elements/reader_menu_order"] = function()
-        return { setting = {} }
+        return { setting = {}, tools = { "----------------------------", "more_tools" } }
+    end
+    package.preload["ui/elements/filemanager_menu_order"] = function()
+        return { tools = { "----------------------------", "more_tools" } }
     end
 
     local ReaderView = {
@@ -709,10 +805,34 @@ function M.reset(opts)
     function ReaderMenu:new(o)
         o = o or { menu_items = {} }
         setmetatable(o, { __index = self })
+        if o.init then
+            o:init()
+        end
         return o
+    end
+    function ReaderMenu:init()
+        self.menu_items = self.menu_items or {}
     end
     function ReaderMenu:setUpdateItemTable() end
     package.preload["apps/reader/modules/readermenu"] = function() return ReaderMenu end
+
+    local FileManagerMenu = {}
+    function FileManagerMenu:new(o)
+        o = o or { menu_items = {} }
+        setmetatable(o, { __index = self })
+        if o.init then
+            o:init()
+        end
+        return o
+    end
+    function FileManagerMenu:init()
+        self.menu_items = self.menu_items or {}
+    end
+    function FileManagerMenu:setUpdateItemTable() end
+    package.preload["apps/filemanager/filemanagermenu"] = function() return FileManagerMenu end
+
+    local FileManager = { instance = nil }
+    package.preload["apps/filemanager/filemanager"] = function() return FileManager end
 
     local ReaderFont = {}
     function ReaderFont:onSetFontSize(size)

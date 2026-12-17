@@ -21,6 +21,10 @@ This patch adds block-ratio HQ color threshold for PocketBook Color devices, so 
 
 This patch handles frontlight toggle events via PocketBook hardware button, updating KOReader's status bar using PocketBook's InkView library.
 
+## [2-pb-send-to-pocketbook.lua](2-pb-send-to-pocketbook.lua)
+
+Adds a **Send-to-PocketBook sync** action under *Tools* (and as a bindable Dispatcher action) on PocketBook devices. When triggered, it connects to Wi-Fi, runs PocketBook's `send_to_pb.app`, powers the Wi-Fi radio back off afterward, refreshes the File Browser if open, and shows a success or failure toast.
+
 ## [2-reader-header.lua](2-reader-header.lua)
 
 Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned).
