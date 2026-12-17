@@ -35,6 +35,10 @@ This patch reloads current book after making user hyphenation change. It's usefu
 
 See https://github.com/koreader/koreader/issues/13462 for more details.
 
+## [2-save-cre-cache-on-open.lua](2-save-cre-cache-on-open.lua)
+
+Performs a silent seamless reload right after opening a book with a newly built CREngine cache so both the cache file and settings are finalized on disk even if the reader later powers off without closing the book.
+
 ## [2-skip-repaints.lua](2-skip-repaints.lua)
 
 Suppresses `UIManager:forceRePaint()` during the first 15 seconds of startup so the previous screen remains visible while KOReader loads the initial book, then unhooks itself cleanly.

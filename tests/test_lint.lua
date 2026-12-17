@@ -9,6 +9,7 @@ local EXPECTED_PATCHES = {
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
+    "2-save-cre-cache-on-open.lua",
     "2-skip-repaints.lua",
 }
 

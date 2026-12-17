@@ -743,7 +743,114 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 9 patches", passed))
+    -- 10. 2-save-cre-cache-on-open.lua
+    do
+        local function setupRolling(opts)
+            opts = opts or {}
+            local state = mocks.reset()
+            mocks.loadPatch("2-save-cre-cache-on-open.lua")
+            local ReaderRolling = require("apps/reader/modules/readerrolling")
+            local reloads = {}
+            local ui = {
+                reloading = opts.reloading,
+                document = {
+                    file = "/tmp/book.epub",
+                    hasCacheFile = function() return opts.has_cache ~= false end,
+                    isCacheFileStale = function() return opts.cache_stale ~= false end,
+                    isBuiltDomStale = function() return opts.dom_stale == true end,
+                },
+                reloadDocument = function(self_ui, after_close, seamless, after_open)
+                    local suspended_during_reload = state.suspend_repaints
+                    self_ui.reloading = true
+                    ReaderRolling.onCloseDocument(self_ui.rolling)
+                    ReaderRolling.onReaderReady(self_ui.rolling)
+                    if after_open then
+                        after_open(self_ui)
+                    end
+                    local suspended_after_open_cb = state.suspend_repaints
+                    table.insert(reloads, {
+                        after_close = after_close,
+                        seamless = seamless,
+                        after_open = after_open,
+                        suspended_during_reload = suspended_during_reload,
+                        suspended_after_open_cb = suspended_after_open_cb,
+                    })
+                    self_ui.reloading = nil
+                end,
+            }
+            local rolling = ReaderRolling:new{ ui = ui }
+            ui.rolling = rolling
+            return state, rolling, ui, reloads
+        end
+
+        -- 10a. Defer seamless reload past same-tick plugin callbacks and suspend repaints across reload
+        do
+            local state, rolling, ui, reloads = setupRolling()
+            local UIManager = require("ui/uimanager")
+            local plugin_saw_file = nil
+            local plugin_saw_reloads = nil
+
+            rolling:onReaderReady()
+            -- Simulate CoverImage:onReaderReady scheduling tickAfterNext after ReaderRolling
+            UIManager:tickAfterNext(function()
+                plugin_saw_file = ui.document and ui.document.file
+                plugin_saw_reloads = #reloads
+            end)
+            check(#reloads == 0 and #state.tasks == 2,
+                "onReaderReady schedules deferReload without immediate reload")
+
+            mocks.advanceTime(0)
+            check(plugin_saw_file == "/tmp/book.epub" and plugin_saw_reloads == 0,
+                "plugin tickAfterNext runs while ui.document is still open before reload")
+            check(#reloads == 0 and #state.tasks == 1 and state.suspend_repaints == false,
+                "deferReload leaves reloadIfOpen queued at +1 ms without suspending early")
+
+            mocks.advanceTime(0.001)
+            check(#reloads == 1
+                and reloads[1].seamless == true
+                and reloads[1].after_open ~= nil
+                and reloads[1].suspended_during_reload == true
+                and reloads[1].suspended_after_open_cb == true,
+                "reload runs seamlessly with repaints suspended through after_open_callback")
+            check(state.suspend_repaints == false and #state.tasks == 0,
+                "resumes repaints on nextTick and disarms watchdog timer")
+            check(#state.suspend_repaints_calls == 2
+                and state.suspend_repaints_calls[1].state == true and state.suspend_repaints_calls[1].timeout == 5
+                and state.suspend_repaints_calls[2].state == false,
+                "pairs setSuspendRepaints(true, 5) with setSuspendRepaints(false)")
+        end
+
+        -- 10b. Skips reload when reloading, missing cache, clean cache, or stale DOM
+        do
+            local skip_cases = {
+                { name = "reloading", opts = { reloading = true } },
+                { name = "no cache file", opts = { has_cache = false } },
+                { name = "cache already clean", opts = { cache_stale = false } },
+                { name = "stale DOM", opts = { dom_stale = true } },
+            }
+            for _, tc in ipairs(skip_cases) do
+                local state, rolling, _, reloads = setupRolling(tc.opts)
+                rolling:onReaderReady()
+                check(#state.tasks == 0, "does not schedule reload when " .. tc.name)
+                mocks.advanceTime(0.01)
+                check(#reloads == 0 and #state.suspend_repaints_calls == 0 and state.suspend_repaints == false,
+                    "runs 0 reloads and never suspends repaints when " .. tc.name)
+            end
+        end
+
+        -- 10c. Early close (ui.document cleared) skips reload when scheduled callback drains
+        do
+            local state, rolling, ui, reloads = setupRolling()
+            rolling:onReaderReady()
+            ui.document = nil
+            mocks.advanceTime(0.01)
+            check(#reloads == 0 and #state.tasks == 0 and #state.suspend_repaints_calls == 0
+                and state.suspend_repaints == false,
+                "skips reload and repaint suspension when document closes before reloadIfOpen fires")
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 10 patches", passed))
 end
 
 return M
