@@ -37,17 +37,13 @@ Adds a **Send-to-PocketBook sync** action under *Tools* (and as a bindable Dispa
 
 ## [2-reader-header.lua](2-reader-header.lua)
 
-Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned).
+Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned). Automatically reserves top page margin space for reflowable books (EPUB, FB2, TXT, MOBI) and shifts the bookmark dogear below the header.
 
 ## [2-reload-book-on-hyphen-change.lua](2-reload-book-on-hyphen-change.lua)
 
 This patch reloads current book after making user hyphenation change. It's useful for FB2 book format mostly, since ePubs handle user hyphenation changes gracefully. 
 
 See https://github.com/koreader/koreader/issues/13462 for more details.
-
-## [2-save-cre-cache-on-open.lua](2-save-cre-cache-on-open.lua)
-
-Performs a silent seamless reload right after opening a book with a newly built CREngine cache so both the cache file and settings are finalized on disk even if the reader later powers off without closing the book.
 
 ## [2-skip-repaints.lua](2-skip-repaints.lua)
 

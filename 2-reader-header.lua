@@ -18,6 +18,9 @@ local _ = require("gettext")
 local T = require("ffi/util").template
 local ReaderView = require("apps/reader/modules/readerview")
 local ReaderMenu = require("apps/reader/modules/readermenu")
+local Event = require("ui/event")
+local CreDocument = require("document/credocument")
+local ReaderDogear = require("apps/reader/modules/readerdogear")
 
 local floor = math.floor
 local max = math.max
@@ -880,6 +883,58 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
     return total_h
 end
 
+local _text_h_font_size = nil
+local _text_h_font_bold = nil
+local _text_h_value = nil
+
+local function hasNonSpacerItem(items_list)
+    for i = 1, #items_list do
+        local meta = HEADER_ITEMS[items_list[i]]
+        if meta and not meta.is_spacer then
+            return true
+        end
+    end
+    return false
+end
+
+local function getTextLineHeight(font_size, font_bold)
+    if _text_h_value and _text_h_font_size == font_size and _text_h_font_bold == font_bold then
+        return _text_h_value
+    end
+    local tw = TextWidget:new{
+        text = " ",
+        face = Font:getFace(HEADER_FONT_FACE, font_size),
+        bold = font_bold,
+        padding = 0,
+    }
+    local h = tw:getSize().h
+    tw:free()
+    _text_h_font_size = font_size
+    _text_h_font_bold = font_bold
+    _text_h_value = h
+    return h
+end
+
+local function getReservedHeaderHeight()
+    local h_settings = getHeaderSettings()
+    if not h_settings.enabled then
+        return 0
+    end
+    local has_text = hasNonSpacerItem(h_settings.items)
+    local show_pb = h_settings.show_progress_bar
+    if not has_text and not show_pb then
+        return 0
+    end
+    local total_h = h_settings.header_top_margin
+    if has_text then
+        total_h = total_h + getTextLineHeight(h_settings.font_size, h_settings.font_bold)
+    end
+    if show_pb then
+        total_h = total_h + h_settings.header_bottom_margin + Screen:scaleBySize(h_settings.progress_bar_height)
+    end
+    return total_h
+end
+
 local function saveHeaderSettings(settings, view)
     normalizeSettings(settings)
     _cached_settings = settings
@@ -982,6 +1037,30 @@ ReaderView.onNotCharging = function(self, ...)
     return res
 end
 
+local orig_CreDocument_setPageMargins = CreDocument.setPageMargins
+CreDocument.setPageMargins = function(self, left, top, right, bottom)
+    local header_h = getReservedHeaderHeight()
+    self._header_reserved_h = header_h
+    return orig_CreDocument_setPageMargins(self, left, top + header_h, right, bottom)
+end
+
+local orig_ReaderDogear_updateDogearOffset = ReaderDogear.updateDogearOffset
+ReaderDogear.updateDogearOffset = function(self)
+    orig_ReaderDogear_updateDogearOffset(self)
+    if not self.ui.rolling or self.view.view_mode ~= "page" then
+        return
+    end
+    local header_h = getReservedHeaderHeight()
+    if header_h > 0 then
+        self.dogear_y_offset = self.dogear_y_offset + header_h
+        if self[1] then
+            self[1].dimen.h = self.dogear_y_offset + self.dogear_size
+            self.top_pad.width = self.dogear_y_offset
+            self.vgroup:resetLayout()
+        end
+    end
+end
+
 -- Menu integration
 local orig_ReaderMenu_setUpdateItemTable = ReaderMenu.setUpdateItemTable
 
@@ -990,7 +1069,13 @@ function ReaderMenu:setUpdateItemTable()
     local SortWidget = require("ui/widget/sortwidget")
 
     local function refreshView()
-        if self.ui and self.ui.document then
+        if not (self.ui and self.ui.document) then
+            return
+        end
+        if self.ui.typeset and self.ui.document._header_reserved_h ~= getReservedHeaderHeight() then
+            self.view.dogear:updateDogearOffset()
+            self.ui:handleEvent(Event:new("SetPageMargins", self.ui.typeset.unscaled_margins))
+        else
             UIManager:setDirty(self.ui.dialog, "ui")
         end
     end

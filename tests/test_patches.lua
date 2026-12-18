@@ -429,6 +429,170 @@ function M.run()
         view:onCloseWidget()
         check(view._header_cache == nil and state.counts.pb_free >= 1 and state.counts.text_free == state.counts.text_new,
             "onCloseWidget frees all cached TextWidgets and ProgressWidget")
+
+        -- Verify CreDocument:setPageMargins adds exact header_h once without extra TextWidget allocations
+        local CreDocument = require("document/credocument")
+        local ReaderDogear = require("apps/reader/modules/readerdogear")
+        local cre_doc = CreDocument:new{ _header_height = 0 }
+        local text_before_margin = state.counts.text_new
+        cre_doc:setPageMargins(10, 20, 10, 20)
+        local text_after_first_margin = state.counts.text_new
+        local pm = cre_doc:getPageMargins()
+        check(pm.left == 10 and pm.top == 20 + expected_h and pm.right == 10 and pm.bottom == 20,
+            "CreDocument:setPageMargins adds exact header height to top margin")
+        check(cre_doc._header_reserved_h == expected_h, "CreDocument records reserved header height")
+        cre_doc:setPageMargins(10, 20, 10, 20)
+        check(cre_doc:getPageMargins().top == 20 + expected_h,
+            "repeated setPageMargins does not double-add header height")
+        check(state.counts.text_new == text_after_first_margin and state.counts.text_free == state.counts.text_new,
+            "cached line height avoids extra TextWidget allocations and frees temporary measurement widget")
+        check(text_after_first_margin <= text_before_margin + 1, "at most one temporary measurement TextWidget")
+
+        -- Verify ReaderDogear shifts down below custom header in reflowable page mode only
+        cre_doc._header_height = 15
+        local dogear = ReaderDogear:new{
+            ui = { rolling = true, document = cre_doc },
+            view = { view_mode = "page" },
+        }
+        dogear:updateDogearOffset()
+        check(dogear.dogear_y_offset == 15 + expected_h
+            and dogear.top_pad.width == 15 + expected_h
+            and dogear[1].dimen.h == 15 + expected_h + dogear.dogear_size
+            and dogear.vgroup.reset_count == 2,
+            "ReaderDogear shifts below custom header in reflowable page mode")
+        dogear:updateDogearOffset()
+        check(dogear.dogear_y_offset == 15 + expected_h, "repeated updateDogearOffset does not double-shift")
+        dogear.view.view_mode = "scroll"
+        dogear:updateDogearOffset()
+        check(dogear.dogear_y_offset == 0 and dogear.top_pad.width == 0 and dogear[1].dimen.h == dogear.dogear_size,
+            "ReaderDogear resets offset to 0 in scroll mode")
+        dogear.view.view_mode = "page"
+        dogear.ui.rolling = false
+        dogear.dogear_y_offset = 7
+        dogear:updateDogearOffset()
+        check(dogear.dogear_y_offset == 7, "ReaderDogear skips non-reflowable documents")
+
+        -- Verify ReaderMenu height-changing options reflow margins + dogear while non-height options only dirty UI
+        local function findMenuItem(items_tbl, label)
+            for _, entry in ipairs(items_tbl) do
+                if entry.text == label or (entry.text_func and entry.text_func():find(label, 1, true)) then
+                    return entry
+                end
+            end
+        end
+
+        cre_doc._header_height = 0
+        cre_doc:setPageMargins(20, 30, 20, 30)
+        local set_margin_events = {}
+        local Screen = require("device").screen
+        local menu_ui = {
+            dialog = {},
+            document = cre_doc,
+            rolling = true,
+            typeset = { unscaled_margins = { 10, 15, 10, 15 } },
+            handleEvent = function(_, ev)
+                if ev.name == "SetPageMargins" then
+                    local m = ev.args[1]
+                    table.insert(set_margin_events, m)
+                    cre_doc:setPageMargins(
+                        Screen:scaleBySize(m[1]),
+                        Screen:scaleBySize(m[2]),
+                        Screen:scaleBySize(m[3]),
+                        Screen:scaleBySize(m[4])
+                    )
+                end
+            end,
+        }
+        local menu_view = { view_mode = "page" }
+        menu_view.dogear = ReaderDogear:new{ ui = menu_ui, view = menu_view }
+        menu_ui.view = menu_view
+        local reflow_menu = ReaderMenu:new{ menu_items = {}, view = menu_view, ui = menu_ui }
+        reflow_menu:setUpdateItemTable()
+        local menu_inst = { updateItems = function() end }
+
+        local margins_sub = findMenuItem(reflow_menu.menu_items.header_settings.sub_item_table, "Margins").sub_item_table
+        local follow_item = findMenuItem(margins_sub, "Follow book margins")
+        state.dirty_calls = {}
+        follow_item.callback(menu_inst)
+        check(#set_margin_events == 0 and #state.dirty_calls == 1,
+            "non-height option emits 0 SetPageMargins events and dirties dialog")
+
+        reflow_menu.menu_items.header_toggle.callback(menu_inst)
+        check(#set_margin_events == 1 and cre_doc:getPageMargins().top == 30 and cre_doc._header_reserved_h == 0
+            and menu_view.dogear.dogear_y_offset == 0,
+            "disabling header reclaims top margin and resets dogear offset")
+
+        reflow_menu.menu_items.header_toggle.callback(menu_inst)
+        check(#set_margin_events == 2 and cre_doc:getPageMargins().top == 30 + expected_h
+            and menu_view.dogear.dogear_y_offset == expected_h,
+            "re-enabling header restores top margin and dogear offset")
+
+        local pb_sub = findMenuItem(reflow_menu.menu_items.header_settings.sub_item_table, "Progress bar").sub_item_table
+        local show_pb_item = findMenuItem(pb_sub, "Show progress bar")
+        local h_no_pb = 2 + state.painted_texts[1].h
+        show_pb_item.callback(menu_inst)
+        check(#set_margin_events == 3 and cre_doc:getPageMargins().top == 30 + h_no_pb
+            and menu_view.dogear.dogear_y_offset == h_no_pb,
+            "hiding progress bar updates reserved top margin and dogear offset")
+        show_pb_item.callback(menu_inst)
+        check(#set_margin_events == 4 and cre_doc:getPageMargins().top == 30 + expected_h,
+            "showing progress bar restores full header top margin")
+
+        local font_sub = findMenuItem(reflow_menu.menu_items.header_settings.sub_item_table, "Font settings").sub_item_table
+        local font_size_item = findMenuItem(font_sub, "Font size")
+        font_size_item.callback(menu_inst)
+        local sw = state.shown_widgets[#state.shown_widgets]
+        sw.value = 20
+        sw.callback(sw)
+        local expected_h_20 = 2 + math.floor(20 * 1.4) + 2 + 12
+        check(#set_margin_events == 5 and cre_doc:getPageMargins().top == 30 + expected_h_20
+            and menu_view.dogear.dogear_y_offset == expected_h_20,
+            "changing header font size reflows top margin and shifts dogear")
+        check(state.counts.text_free == state.counts.text_new,
+            "font size height re-measurement frees temporary TextWidget")
+
+        -- Fixed-layout (ui.typeset == nil) height toggle should only dirty dialog without error
+        menu_ui.typeset = nil
+        state.dirty_calls = {}
+        reflow_menu.menu_items.header_toggle.callback(menu_inst)
+        check(#set_margin_events == 5 and #state.dirty_calls == 1,
+            "fixed-layout header toggle dirties dialog without emitting SetPageMargins")
+
+        -- Progress-bar-only and empty header configurations
+        mocks.reset({
+            scale_factor = 2,
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "spacer" },
+                    header_top_margin = 3,
+                    header_bottom_margin = 2,
+                    show_progress_bar = true,
+                    progress_bar_height = 5,
+                },
+            },
+        })
+        mocks.loadPatch("2-reader-header.lua")
+        local pb_only_doc = require("document/credocument"):new{}
+        pb_only_doc:setPageMargins(10, 20, 10, 20)
+        check(pb_only_doc:getPageMargins().top == 20 + 3 + 2 + 10,
+            "progress-bar-only header reserves exact top/bottom margins + scaled bar height")
+
+        mocks.reset({
+            scale_factor = 2,
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "spacer" },
+                    show_progress_bar = false,
+                },
+            },
+        })
+        mocks.loadPatch("2-reader-header.lua")
+        local empty_doc = require("document/credocument"):new{}
+        empty_doc:setPageMargins(10, 20, 10, 20)
+        check(empty_doc:getPageMargins().top == 20,
+            "empty header (spacer only, no progress bar) reserves 0 top margin")
     end
 
     -- 4. 2-disable-sticky-keys.lua
@@ -743,114 +907,7 @@ function M.run()
         end
     end
 
-    -- 10. 2-save-cre-cache-on-open.lua
-    do
-        local function setupRolling(opts)
-            opts = opts or {}
-            local state = mocks.reset()
-            mocks.loadPatch("2-save-cre-cache-on-open.lua")
-            local ReaderRolling = require("apps/reader/modules/readerrolling")
-            local reloads = {}
-            local ui = {
-                reloading = opts.reloading,
-                document = {
-                    file = "/tmp/book.epub",
-                    hasCacheFile = function() return opts.has_cache ~= false end,
-                    isCacheFileStale = function() return opts.cache_stale ~= false end,
-                    isBuiltDomStale = function() return opts.dom_stale == true end,
-                },
-                reloadDocument = function(self_ui, after_close, seamless, after_open)
-                    local suspended_during_reload = state.suspend_repaints
-                    self_ui.reloading = true
-                    ReaderRolling.onCloseDocument(self_ui.rolling)
-                    ReaderRolling.onReaderReady(self_ui.rolling)
-                    if after_open then
-                        after_open(self_ui)
-                    end
-                    local suspended_after_open_cb = state.suspend_repaints
-                    table.insert(reloads, {
-                        after_close = after_close,
-                        seamless = seamless,
-                        after_open = after_open,
-                        suspended_during_reload = suspended_during_reload,
-                        suspended_after_open_cb = suspended_after_open_cb,
-                    })
-                    self_ui.reloading = nil
-                end,
-            }
-            local rolling = ReaderRolling:new{ ui = ui }
-            ui.rolling = rolling
-            return state, rolling, ui, reloads
-        end
-
-        -- 10a. Defer seamless reload past same-tick plugin callbacks and suspend repaints across reload
-        do
-            local state, rolling, ui, reloads = setupRolling()
-            local UIManager = require("ui/uimanager")
-            local plugin_saw_file = nil
-            local plugin_saw_reloads = nil
-
-            rolling:onReaderReady()
-            -- Simulate CoverImage:onReaderReady scheduling tickAfterNext after ReaderRolling
-            UIManager:tickAfterNext(function()
-                plugin_saw_file = ui.document and ui.document.file
-                plugin_saw_reloads = #reloads
-            end)
-            check(#reloads == 0 and #state.tasks == 2,
-                "onReaderReady schedules deferReload without immediate reload")
-
-            mocks.advanceTime(0)
-            check(plugin_saw_file == "/tmp/book.epub" and plugin_saw_reloads == 0,
-                "plugin tickAfterNext runs while ui.document is still open before reload")
-            check(#reloads == 0 and #state.tasks == 1 and state.suspend_repaints == false,
-                "deferReload leaves reloadIfOpen queued at +1 ms without suspending early")
-
-            mocks.advanceTime(0.001)
-            check(#reloads == 1
-                and reloads[1].seamless == true
-                and reloads[1].after_open ~= nil
-                and reloads[1].suspended_during_reload == true
-                and reloads[1].suspended_after_open_cb == true,
-                "reload runs seamlessly with repaints suspended through after_open_callback")
-            check(state.suspend_repaints == false and #state.tasks == 0,
-                "resumes repaints on nextTick and disarms watchdog timer")
-            check(#state.suspend_repaints_calls == 2
-                and state.suspend_repaints_calls[1].state == true and state.suspend_repaints_calls[1].timeout == 5
-                and state.suspend_repaints_calls[2].state == false,
-                "pairs setSuspendRepaints(true, 5) with setSuspendRepaints(false)")
-        end
-
-        -- 10b. Skips reload when reloading, missing cache, clean cache, or stale DOM
-        do
-            local skip_cases = {
-                { name = "reloading", opts = { reloading = true } },
-                { name = "no cache file", opts = { has_cache = false } },
-                { name = "cache already clean", opts = { cache_stale = false } },
-                { name = "stale DOM", opts = { dom_stale = true } },
-            }
-            for _, tc in ipairs(skip_cases) do
-                local state, rolling, _, reloads = setupRolling(tc.opts)
-                rolling:onReaderReady()
-                check(#state.tasks == 0, "does not schedule reload when " .. tc.name)
-                mocks.advanceTime(0.01)
-                check(#reloads == 0 and #state.suspend_repaints_calls == 0 and state.suspend_repaints == false,
-                    "runs 0 reloads and never suspends repaints when " .. tc.name)
-            end
-        end
-
-        -- 10c. Early close (ui.document cleared) skips reload when scheduled callback drains
-        do
-            local state, rolling, ui, reloads = setupRolling()
-            rolling:onReaderReady()
-            ui.document = nil
-            mocks.advanceTime(0.01)
-            check(#reloads == 0 and #state.tasks == 0 and #state.suspend_repaints_calls == 0
-                and state.suspend_repaints == false,
-                "skips reload and repaint suspension when document closes before reloadIfOpen fires")
-        end
-    end
-
-    -- 11. 2-fb2-to-epub.lua
+    -- 10. 2-fb2-to-epub.lua
     do
         local function setupPatch(opts)
             opts = opts or {}
@@ -881,7 +938,7 @@ function M.run()
             return state, FileManager, row_func, file_dialog, function() return refreshes end
         end
 
-        -- 11a. Button visibility and extension mapping (.fb2 / .fb2.zip, case-insensitive)
+        -- 10a. Button visibility and extension mapping (.fb2 / .fb2.zip, case-insensitive)
         do
             local _, FileManager, row_func = setupPatch()
             check(#FileManager.file_dialog_added_buttons == 1
@@ -897,7 +954,7 @@ function M.run()
             end
         end
 
-        -- 11b. Missing fbc binary logs to crash.log, shows clear path toast, and balances standby
+        -- 10b. Missing fbc binary logs to crash.log, shows clear path toast, and balances standby
         do
             local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_bin = false })
             local row = row_func("/books/test.fb2", true)
@@ -915,7 +972,7 @@ function M.run()
                 "releases standby after missing-binary toast expires")
         end
 
-        -- 11c. .fb2 conversion with fbc.yaml, POSIX apostrophe/Cyrillic quoting, and tickAfterNext
+        -- 10c. .fb2 conversion with fbc.yaml, POSIX apostrophe/Cyrillic quoting, and tickAfterNext
         do
             local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_cfg = true })
             local src = "/mnt/ext1/Книга 'Тест' 1.fb2"
@@ -946,7 +1003,7 @@ function M.run()
                 "closes success toast and releases standby after 2s")
         end
 
-        -- 11d. .fb2.zip without fbc.yaml omits -c and early toast close balances standby once
+        -- 10d. .fb2.zip without fbc.yaml omits -c and early toast close balances standby once
         do
             local state, _, row_func, _, getRefreshes = setupPatch({ has_cfg = false })
             local src = "/mnt/ext1/Books/Роман.fb2.zip"
@@ -971,7 +1028,7 @@ function M.run()
                 "timeout does not double-release standby after early close")
         end
 
-        -- 11e. Existing .epub opens ConfirmBox; cancel skips, Overwrite runs conversion
+        -- 10e. Existing .epub opens ConfirmBox; cancel skips, Overwrite runs conversion
         do
             local state, _, row_func, _, getRefreshes = setupPatch({
                 has_cfg = true,
@@ -997,7 +1054,7 @@ function M.run()
             check(state.standby_prevent_count == 0, "releases standby after overwrite toast")
         end
 
-        -- 11f. Non-zero exit or exit 0 with missing output file logs details to crash.log and skips refresh
+        -- 10f. Non-zero exit or exit 0 with missing output file logs details to crash.log and skips refresh
         do
             for _, tc in ipairs({
                 { name = "non-zero exit", handler = function() return 256 end },
@@ -1022,7 +1079,7 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 11 patches", passed))
+    print(string.format("[PASS] test_patches: %d assertions passed across all 10 patches", passed))
 end
 
 return M

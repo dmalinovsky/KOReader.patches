@@ -10,13 +10,13 @@ local EXPECTED_PATCHES = {
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
-    "2-save-cre-cache-on-open.lua",
     "2-skip-repaints.lua",
 }
 
 local REMOVED_PATCHES = {
     "2-pb-frontlight-sysfs.lua",
     "2-pb-keep-boot-page.lua",
+    "2-save-cre-cache-on-open.lua",
 }
 
 local function fileExists(path)

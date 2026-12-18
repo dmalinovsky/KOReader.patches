@@ -23,7 +23,6 @@ local PATCH_FILES = {
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
-    "2-save-cre-cache-on-open.lua",
     "2-skip-repaints.lua",
 }
 
@@ -38,9 +37,9 @@ local function clearMockLogs(state)
     state.shown_widgets = {}
     state.closed_widgets = {}
     state.events_handled = {}
+    state.margin_calls = {}
     state.exec_calls = {}
     state.sleep_durations = {}
-    state.suspend_repaints_calls = {}
 end
 
 local function gcAndMemKB()
@@ -116,8 +115,9 @@ function M.run(cycles)
     local FileManager = require("apps/filemanager/filemanager")
     local ReaderFont = require("apps/reader/modules/readerfont")
     local ReaderHighlight = require("apps/reader/modules/readerhighlight")
-    local ReaderRolling = require("apps/reader/modules/readerrolling")
     local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
+    local CreDocument = require("document/credocument")
+    local ReaderDogear = require("apps/reader/modules/readerdogear")
     local menu_order = require("ui/elements/reader_menu_order")
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
     state.files["./bin/fbc"] = "file"
@@ -208,8 +208,18 @@ function M.run(cycles)
         local listener_idx = #state.listeners + 1
         state.listeners[listener_idx] = view
 
+        local cre_doc = CreDocument:new{ _header_height = 0 }
+        local dogear = ReaderDogear:new{
+            ui = { rolling = true, document = cre_doc },
+            view = { view_mode = "page" },
+        }
+        weak_refs[cre_doc] = true
+        weak_refs[dogear] = true
+
         menu:setUpdateItemTable()
         fm_menu:setUpdateItemTable()
+        cre_doc:setPageMargins(12, 10, 12, 10)
+        dogear:updateDogearOffset()
 
         -- Page turns exercising header text caching, progress bar, chapter markers, and mem_usage
         for turn = 1, turns_per_book do
@@ -305,45 +315,6 @@ function M.run(cycles)
         if i % 10 == 0 then
             powerd:beforeSuspend()
             powerd:afterResume()
-        end
-
-        -- Save CRE cache on open: even cycle runs seamless reload, odd cycle tests early cancel + clean skip
-        local reloads = 0
-        local cache_stale = true
-        local rolling_doc = {
-            hasCacheFile = function() return true end,
-            isCacheFileStale = function() return cache_stale end,
-            isBuiltDomStale = function() return false end,
-        }
-        local rolling_ui = {
-            reloading = nil,
-            document = rolling_doc,
-            reloadDocument = function(self_ui, after_close, seamless, after_open)
-                check(after_close == nil and seamless == true, "soak expected seamless reload")
-                reloads = reloads + 1
-                if after_open then
-                    after_open(self_ui)
-                end
-            end,
-        }
-        local rolling = ReaderRolling:new{ ui = rolling_ui }
-        weak_refs[rolling] = true
-        weak_refs[rolling_ui] = true
-
-        rolling:onReaderReady()
-        if i % 2 == 0 then
-            mocks.advanceTime(0.002)
-            check(reloads == 1 and state.suspend_repaints == false,
-                "soak expected 1 reload and resumed repaints on stale open")
-        else
-            rolling_ui.document = nil
-            mocks.advanceTime(0.002)
-            check(reloads == 0, "soak expected 0 reloads after early close")
-            cache_stale = false
-            rolling_ui.document = rolling_doc
-            rolling:onReaderReady()
-            mocks.advanceTime(0.002)
-            check(reloads == 0, "soak expected 0 reloads on clean cache")
         end
 
         -- Close book & clear per-cycle harness logs

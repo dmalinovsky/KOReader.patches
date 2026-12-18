@@ -61,11 +61,12 @@ local MOCKED_MODULES = {
     "ui/widget/sortwidget",
     "ui/elements/reader_menu_order",
     "ui/elements/filemanager_menu_order",
+    "document/credocument",
     "apps/reader/modules/readerview",
     "apps/reader/modules/readermenu",
+    "apps/reader/modules/readerdogear",
     "apps/reader/modules/readerfont",
     "apps/reader/modules/readerhighlight",
-    "apps/reader/modules/readerrolling",
     "apps/reader/modules/readeruserhyph",
     "apps/filemanager/filemanagermenu",
     "apps/filemanager/filemanager",
@@ -204,6 +205,7 @@ function M.reset(opts)
         painted_texts = {},
         painted_pbs = {},
         events_handled = {},
+        margin_calls = {},
         inkview_calls = {},
         inkview_state = {
             task_active = 1,
@@ -222,8 +224,6 @@ function M.reset(opts)
         net_connect_ret = opts.net_connect_ret or 0,
         wifi_disable_calls = 0,
         standby_prevent_count = 0,
-        suspend_repaints = false,
-        suspend_repaints_calls = {},
         wait_event_handler = nil,
         exec_calls = {},
         exec_handler = nil,
@@ -577,25 +577,6 @@ function M.reset(opts)
         assert(state.standby_prevent_count > 0, "allowStandby called with standby_prevent_count == 0")
         state.standby_prevent_count = state.standby_prevent_count - 1
         state.counts.allow_standby = state.counts.allow_standby + 1
-    end
-    function UIManager:setSuspendRepaints(enabled, timeout)
-        if not enabled and not self._repaint_watchdog_func then return end
-        if enabled and self._repaint_watchdog_func then return end
-        table.insert(state.suspend_repaints_calls, { state = enabled, timeout = timeout })
-        if not enabled then
-            self:unschedule(self._repaint_watchdog_func)
-            self._repaint_watchdog_func = nil
-            state.suspend_repaints = false
-        else
-            self._repaint_watchdog_func = function()
-                self._repaint_watchdog_func = nil
-                state.suspend_repaints = false
-                self:setDirty(nil, "full")
-            end
-            state.suspend_repaints = true
-            timeout = math.max(0, math.min(timeout or 2, 10))
-            self:scheduleIn(timeout, self._repaint_watchdog_func)
-        end
     end
     package.preload["ui/uimanager"] = function() return UIManager end
 
@@ -1001,15 +982,60 @@ function M.reset(opts)
     end
     package.preload["apps/reader/modules/readeruserhyph"] = function() return ReaderUserHyph end
 
-    local ReaderRolling = {}
-    function ReaderRolling:new(o)
+    local CreDocument = {}
+    function CreDocument:new(o)
         o = o or {}
         setmetatable(o, { __index = self })
         return o
     end
-    function ReaderRolling:onReaderReady() end
-    function ReaderRolling:onCloseDocument() end
-    package.preload["apps/reader/modules/readerrolling"] = function() return ReaderRolling end
+    function CreDocument:setPageMargins(left, top, right, bottom)
+        self._margins = { left = left, top = top, right = right, bottom = bottom }
+        table.insert(state.margin_calls, {
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+        })
+    end
+    function CreDocument:getPageMargins()
+        return self._margins or { left = 0, top = 0, right = 0, bottom = 0 }
+    end
+    function CreDocument:getHeaderHeight()
+        return self._header_height or 0
+    end
+    package.preload["document/credocument"] = function() return CreDocument end
+
+    local ReaderDogear = {}
+    function ReaderDogear:new(o)
+        o = o or {}
+        o.dogear_size = o.dogear_size or 44
+        o.dogear_y_offset = o.dogear_y_offset or 0
+        o.top_pad = o.top_pad or { width = o.dogear_y_offset }
+        o.vgroup = o.vgroup or {
+            reset_count = 0,
+            resetLayout = function(vg)
+                vg.reset_count = vg.reset_count + 1
+            end,
+        }
+        o[1] = o[1] or { dimen = { h = o.dogear_y_offset + o.dogear_size } }
+        setmetatable(o, { __index = self })
+        return o
+    end
+    function ReaderDogear:updateDogearOffset()
+        if not self.ui.rolling then
+            return
+        end
+        self.dogear_y_offset = 0
+        if self.view.view_mode == "page" then
+            self.dogear_y_offset = self.ui.document:getHeaderHeight()
+        end
+        if self[1] then
+            self[1].dimen.h = self.dogear_y_offset + self.dogear_size
+            self.top_pad.width = self.dogear_y_offset
+            self.vgroup:resetLayout()
+        end
+    end
+    package.preload["apps/reader/modules/readerdogear"] = function() return ReaderDogear end
 
     return state
 end
