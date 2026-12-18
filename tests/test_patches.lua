@@ -1353,7 +1353,155 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 11 patches", passed))
+    -- 12. 2-fm-unopened-filesize.lua
+    do
+        local function setupPatch(bookinfo_settings)
+            local state = mocks.reset({ bookinfo_settings = bookinfo_settings or {} })
+            mocks.loadPatch("2-fm-unopened-filesize.lua")
+            mocks.triggerPluginPatch("coverbrowser")
+            local ListMenu = require("listmenu")
+            return state, ListMenu
+        end
+
+        local function renderEntry(ListMenu, entry)
+            return ListMenu._updateItemsBuildUI({ entry = entry })
+        end
+
+        -- 12a. Unopened reflowable book sorted by date keeps line 1 and shows size on line 2
+        do
+            local _, ListMenu = setupPatch()
+            local item = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/novel.epub",
+                attr = { size = 1500000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+            })
+            check(item._wright_items[1].text == "epub  2026-12-17",
+                "line 1 preserves filetype and date: got " .. tostring(item._wright_items[1].text))
+            check(item._wright_items[2].text == "1.5 MB",
+                "unopened reflowable book shows file size on line 2: got " .. tostring(item._wright_items[2].text))
+            check(item._wright_width >= item._wright_items[2]:getSize().w,
+                "right widget width covers line 2 size text")
+        end
+
+        -- 12b. Opened book keeps page progress on line 2
+        do
+            local _, ListMenu = setupPatch()
+            local item = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/reading.epub",
+                attr = { size = 1500000 },
+                mandatory = "2026-12-17",
+                _pages_str = "Page 12 of 340",
+            })
+            check(item._wright_items[2].text == "Page 12 of 340",
+                "opened book keeps page progress on line 2: got " .. tostring(item._wright_items[2].text))
+        end
+
+        -- 12c. Unopened PDF/DjVu keeps total pages on line 2
+        do
+            local _, ListMenu = setupPatch()
+            local item = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/manual.pdf",
+                attr = { size = 4200000 },
+                mandatory = "2026-12-17",
+                _pages_str = "340 pages",
+            })
+            check(item._wright_items[2].text == "340 pages",
+                "unopened PDF keeps page count on line 2: got " .. tostring(item._wright_items[2].text))
+        end
+
+        -- 12d. Sorted by name/size avoids duplicate size unless hide_file_info is set
+        do
+            local _, ListMenu = setupPatch({ hide_file_info = false })
+            local plain = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/a.epub",
+                attr = { size = 1500000 },
+                mandatory = "1.5 MB",
+                _pages_str = "",
+            })
+            check(plain._wright_items[2].text == "",
+                "no duplicate size when line 1 already ends with size")
+            local starred = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/b.epub",
+                attr = { size = 1500000 },
+                mandatory = "☆ 1.5 MB",
+                _pages_str = "",
+            })
+            check(starred._wright_items[2].text == "",
+                "no duplicate size when bookmarked line 1 already ends with size")
+
+            local _, ListMenuHidden = setupPatch({ hide_file_info = true })
+            local hidden = renderEntry(ListMenuHidden, {
+                is_file = true,
+                path = "/books/c.epub",
+                attr = { size = 1500000 },
+                mandatory = "1.5 MB",
+                _pages_str = "",
+            })
+            check(hidden._wright_items[1].text == "1.5 MB",
+                "shows size on line 2 when hide_file_info hides line 1: got " .. tostring(hidden._wright_items[1].text))
+        end
+
+        -- 12e. Directories stay untouched
+        do
+            local _, ListMenu = setupPatch()
+            local item = renderEntry(ListMenu, {
+                path = "/books/SciFi",
+                mandatory = "3 items",
+            })
+            check(item._wright_items[1].text == "3 items",
+                "directory mandatory text stays untouched: got " .. tostring(item._wright_items[1].text))
+        end
+
+        -- 12f. Collection entry uses entry.file and formats kB
+        do
+            local _, ListMenu = setupPatch()
+            local item = renderEntry(ListMenu, {
+                file = "/books/a.epub",
+                attr = { size = 820000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+            })
+            check(item._wright_items[2].text == "820.0 kB",
+                "collection entry shows friendly kB size: got " .. tostring(item._wright_items[2].text))
+        end
+
+        -- 12g. Idempotent patch callback and error cleanup of pending_size
+        do
+            local _, ListMenu = setupPatch()
+            local userpatch = require("userpatch")
+            local ListMenuItem = userpatch.getUpValue(ListMenu._updateItemsBuildUI, "ListMenuItem")
+            local first_update = ListMenuItem.update
+            mocks.triggerPluginPatch("coverbrowser")
+            check(ListMenuItem.update == first_update,
+                "re-running coverbrowser patch callback does not double-wrap ListMenuItem.update")
+
+            local ok = pcall(renderEntry, ListMenu, {
+                is_file = true,
+                path = "/books/boom.epub",
+                attr = { size = 999000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+                _fail_update = true,
+            })
+            check(not ok, "error in orig ListMenuItem.update propagates")
+
+            -- Subsequent directory/empty-text call must not leak stale pending_size from failed call
+            local after_err = renderEntry(ListMenu, {
+                path = "/books/EmptyDir",
+                mandatory = "",
+            })
+            check(after_err._wright_items[1].text == "",
+                "pending_size is cleared even after ListMenuItem.update error: got " .. tostring(after_err._wright_items[1].text))
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 12 patches", passed))
 end
 
 return M

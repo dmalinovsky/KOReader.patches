@@ -79,6 +79,8 @@ local MOCKED_MODULES = {
     "gettext",
     "util",
     "datetime",
+    "listmenu",
+    "bookinfomanager",
 }
 
 local function utf8LenAndPrefix(s, max_chars)
@@ -237,6 +239,8 @@ function M.reset(opts)
         reader_show_calls = {},
         sleep_durations = {},
         dispatcher_actions = {},
+        plugin_patch_funcs = {},
+        bookinfo_settings = opts.bookinfo_settings or {},
         counts = {
             text_new = 0,
             text_free = 0,
@@ -445,6 +449,15 @@ function M.reset(opts)
                     idx = idx + 1
                 end
             end,
+            replaceUpValue = function(func_obj, up_value_idx, replacement_obj)
+                debug.setupvalue(func_obj, up_value_idx, replacement_obj)
+            end,
+            registerPatchPluginFunc = function(plugin_name, patch_func)
+                if not state.plugin_patch_funcs[plugin_name] then
+                    state.plugin_patch_funcs[plugin_name] = {}
+                end
+                table.insert(state.plugin_patch_funcs[plugin_name], patch_func)
+            end,
         }
     end
 
@@ -484,6 +497,22 @@ function M.reset(opts)
             cleanupSelectedText = function(s)
                 if type(s) ~= "string" then return "" end
                 return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+            end,
+            getFriendlySize = function(size, right_align)
+                local frac_format = right_align and "%6.1f" or "%.1f"
+                local deci_format = right_align and "%6d" or "%d"
+                size = tonumber(size)
+                if not size or type(size) ~= "number" then return end
+                if size > 1000 * 1000 * 1000 then
+                    return string.format(frac_format .. " GB", size / 1000 / 1000 / 1000)
+                end
+                if size > 1000 * 1000 then
+                    return string.format(frac_format .. " MB", size / 1000 / 1000)
+                end
+                if size > 1000 then
+                    return string.format(frac_format .. " kB", size / 1000)
+                end
+                return string.format(deci_format .. " B", size)
             end,
             splitToArray = function(str, sep)
                 local res = {}
@@ -1124,7 +1153,96 @@ function M.reset(opts)
     end
     package.preload["apps/reader/modules/readerdogear"] = function() return ReaderDogear end
 
+    local BookInfoManager = {
+        getSetting = function(_, k)
+            return state.bookinfo_settings[k]
+        end,
+    }
+    package.preload["bookinfomanager"] = function() return BookInfoManager end
+
+    package.preload["listmenu"] = function()
+        local TextWidget = require("ui/widget/textwidget")
+        local Font = require("ui/font")
+        local ListMenuItem = {}
+        function ListMenuItem:new(o)
+            o = o or {}
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function ListMenuItem:free()
+            if self._wright_items then
+                for _, w in ipairs(self._wright_items) do
+                    w:free()
+                end
+                self._wright_items = nil
+            end
+            if self._dir_widget then
+                self._dir_widget:free()
+                self._dir_widget = nil
+            end
+        end
+        function ListMenuItem:update()
+            self:free()
+            local is_file = self.entry and (self.entry.is_file or self.entry.file)
+            if not is_file then
+                self._dir_widget = TextWidget:new{
+                    text = self.mandatory or "",
+                    face = Font:getFace("infont", 14),
+                }
+                self._wright_items = { self._dir_widget }
+                self._wright_width = self._dir_widget:getSize().w
+                return
+            end
+            if self.entry._fail_update then
+                error("simulated ListMenuItem:update failure")
+            end
+            local wright_items = {}
+            if not BookInfoManager:getSetting("hide_file_info") then
+                local filetype = (self.entry.path or self.entry.file or ""):match("%.([^./]+)$") or ""
+                local fileinfo_str = filetype .. "  " .. (self.mandatory or "")
+                local wfileinfo = TextWidget:new{
+                    text = fileinfo_str,
+                    face = Font:getFace("cfont", 14),
+                }
+                table.insert(wright_items, wfileinfo)
+            end
+            if not BookInfoManager:getSetting("hide_page_info") then
+                local wpageinfo = TextWidget:new{
+                    text = self.entry._pages_str or "",
+                    face = Font:getFace("cfont", 14),
+                }
+                table.insert(wright_items, wpageinfo)
+            end
+            local wright_width = 0
+            for _, w in ipairs(wright_items) do
+                wright_width = math.max(wright_width, w:getSize().w)
+            end
+            self._wright_items = wright_items
+            self._wright_width = wright_width
+        end
+
+        local ListMenu = {}
+        function ListMenu._updateItemsBuildUI(menu)
+            local item = ListMenuItem:new{
+                entry = menu.entry,
+                mandatory = menu.entry and menu.entry.mandatory,
+            }
+            item:update()
+            return item
+        end
+        return ListMenu
+    end
+
     return state
+end
+
+function M.triggerPluginPatch(plugin_name, plugin)
+    local funcs = M.state.plugin_patch_funcs[plugin_name]
+    if funcs then
+        for _, fn in ipairs(funcs) do
+            fn(plugin or { name = plugin_name })
+        end
+    end
 end
 
 function M.advanceTime(sec)

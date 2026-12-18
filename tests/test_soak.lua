@@ -17,6 +17,7 @@ local PATCH_FILES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
     "2-fb2-to-epub.lua",
+    "2-fm-unopened-filesize.lua",
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
@@ -106,6 +107,7 @@ function M.run(cycles)
     for _, patch in ipairs(PATCH_FILES) do
         mocks.loadPatch(patch)
     end
+    mocks.triggerPluginPatch("coverbrowser")
 
     local Device = require("device")
     local Screen = Device.screen
@@ -122,6 +124,7 @@ function M.run(cycles)
     local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
     local CreDocument = require("document/credocument")
     local ReaderDogear = require("apps/reader/modules/readerdogear")
+    local ListMenu = require("listmenu")
     local menu_order = require("ui/elements/reader_menu_order")
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
     state.files["./bin/fbc"] = "file"
@@ -319,6 +322,32 @@ function M.run(cycles)
         state.archives[plain_epub] = nil
         state.archives[drm_epub] = nil
         FileManager.instance = nil
+
+        -- Exercise 2-fm-unopened-filesize.lua ListMenuItem update cycle
+        local lm_unopened = ListMenu._updateItemsBuildUI({
+            entry = {
+                is_file = true,
+                path = "/tmp/book_" .. i .. ".epub",
+                attr = { size = 1200000 + i * 1000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+            },
+        })
+        check(lm_unopened._wright_items[2].text ~= "", "soak expected unopened file size on line 2")
+        lm_unopened:free()
+        local lm_opened = ListMenu._updateItemsBuildUI({
+            entry = {
+                is_file = true,
+                path = "/tmp/book_open_" .. i .. ".epub",
+                attr = { size = 1200000 },
+                mandatory = "2026-12-17",
+                _pages_str = "Page 5 of 100",
+            },
+        })
+        check(lm_opened._wright_items[2].text == "Page 5 of 100", "soak expected opened progress on line 2")
+        lm_opened:free()
+        weak_refs[lm_unopened] = true
+        weak_refs[lm_opened] = true
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)

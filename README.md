@@ -19,6 +19,10 @@ Install `bin/fbc`, `bin/fbc.yaml`, and `bin/default.css` from the binary archive
 ./tools/build-fbc-armv7.sh
 ```
 
+## [2-fm-unopened-filesize.lua](2-fm-unopened-filesize.lua)
+
+Shows the file size on the second line of CoverBrowser's detailed list view for unopened books whose progress line is blank (such as reflowable EPUB/FB2 books when sorted by date). Leaves opened books, unopened PDFs/DjVus with page counts, folders, and rows that already display the size on line 1 unchanged.
+
 ## [2-open-url.lua](2-open-url.lua)
 
 This patch adds a new context menu item to open the selected text as an URL in the browser. Sometimes books don't have URLs formatted as hyperlinks, and this way one can open them regardless.
