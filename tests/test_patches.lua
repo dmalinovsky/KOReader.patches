@@ -897,7 +897,7 @@ function M.run()
             end
         end
 
-        -- 11b. Missing fbc binary shows clear path error toast and balances standby
+        -- 11b. Missing fbc binary logs to crash.log, shows clear path toast, and balances standby
         do
             local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_bin = false })
             local row = row_func("/books/test.fb2", true)
@@ -906,8 +906,10 @@ function M.run()
                 "closes file_dialog before missing-binary error")
             check(#state.exec_calls == 0 and #state.shown_widgets == 1
                 and state.shown_widgets[1].text:find("./bin/fbc", 1, true) ~= nil
+                and #state.logs == 1 and state.logs[1].level == "err"
+                and state.logs[1].msg:find("./bin/fbc", 1, true) ~= nil
                 and state.standby_prevent_count == 1 and getRefreshes() == 0,
-                "shows missing fbc path toast with standby held and skips execution")
+                "logs missing binary, shows path toast with standby held, and skips execution")
             mocks.advanceTime(2.0)
             check(state.standby_prevent_count == 0 and #state.tasks == 0,
                 "releases standby after missing-binary toast expires")
@@ -931,9 +933,9 @@ function M.run()
                 "paints status banner before blocking conversion")
 
             mocks.advanceTime(0)
-            local expected_cmd = "'./bin/fbc' -c './bin/fbc.yaml' convert --to epub3 -o '/mnt/ext1/Книга '\\''Тест'\\'' 1.epub' '/mnt/ext1/Книга '\\''Тест'\\'' 1.fb2' >/dev/null 2>&1"
-            check(#state.exec_calls == 1 and hasExecCall(state, expected_cmd, true),
-                "runs properly single-quoted command with -c fbc.yaml")
+            local expected_cmd = "'./bin/fbc' -c './bin/fbc.yaml' convert --to epub3 --overwrite -o '/mnt/ext1/Книга '\\''Тест'\\'' 1.epub' '/mnt/ext1/Книга '\\''Тест'\\'' 1.fb2' >/dev/null"
+            check(#state.exec_calls == 1 and hasExecCall(state, expected_cmd, true) and #state.logs == 0,
+                "runs quoted command with -c fbc.yaml, --overwrite, and stderr left open")
             check(#state.closed_widgets == 2 and getRefreshes() == 1
                 and state.shown_widgets[#state.shown_widgets].text == "Converted to EPUB"
                 and state.standby_prevent_count == 1,
@@ -956,7 +958,7 @@ function M.run()
 
             row_func(src, true)[1].callback()
             mocks.advanceTime(0)
-            local expected_cmd = "'./bin/fbc' convert --to epub3 -o '/mnt/ext1/Books/Роман.epub' '/mnt/ext1/Books/Роман.fb2.zip' >/dev/null 2>&1"
+            local expected_cmd = "'./bin/fbc' convert --to epub3 --overwrite -o '/mnt/ext1/Books/Роман.epub' '/mnt/ext1/Books/Роман.fb2.zip' >/dev/null"
             check(#state.exec_calls == 1 and hasExecCall(state, expected_cmd, true) and getRefreshes() == 1,
                 "strips .fb2.zip to .epub and omits -c when fbc.yaml is absent")
 
@@ -969,7 +971,7 @@ function M.run()
                 "timeout does not double-release standby after early close")
         end
 
-        -- 11e. Existing .epub opens ConfirmBox; cancel skips, Overwrite passes --overwrite
+        -- 11e. Existing .epub opens ConfirmBox; cancel skips, Overwrite runs conversion
         do
             local state, _, row_func, _, getRefreshes = setupPatch({
                 has_cfg = true,
@@ -995,7 +997,7 @@ function M.run()
             check(state.standby_prevent_count == 0, "releases standby after overwrite toast")
         end
 
-        -- 11f. Non-zero exit or exit 0 with missing output file skips refresh and shows error toast
+        -- 11f. Non-zero exit or exit 0 with missing output file logs details to crash.log and skips refresh
         do
             for _, tc in ipairs({
                 { name = "non-zero exit", handler = function() return 256 end },
@@ -1006,9 +1008,13 @@ function M.run()
                 row_func("/mnt/ext1/broken.fb2", true)[1].callback()
                 mocks.advanceTime(0)
                 check(getRefreshes() == 0
+                    and #state.logs == 1 and state.logs[1].level == "err"
+                    and state.logs[1].msg:find("fb2-to-epub: conversion failed:", 1, true) ~= nil
+                    and state.logs[1].msg:find("ret=", 1, true) ~= nil
+                    and state.logs[1].msg:find("out_exists=", 1, true) ~= nil
                     and state.shown_widgets[#state.shown_widgets].text == "EPUB conversion failed"
                     and state.standby_prevent_count == 1,
-                    "shows conversion failed toast without refresh on " .. tc.name)
+                    "logs conversion failure, shows error toast without refresh on " .. tc.name)
                 mocks.advanceTime(2.0)
                 check(state.standby_prevent_count == 0 and #state.tasks == 0,
                     "releases standby after error toast on " .. tc.name)

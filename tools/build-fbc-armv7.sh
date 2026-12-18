@@ -61,11 +61,18 @@ func Generate(context.Context, *content.Content, string, string, *config.Documen
 EOF
 done
 
+# Prevent gencfg from failing on offline devices when hostname is not in /etc/hosts
+# and no non-loopback interface is up (config/config.yaml.tmpl never uses .IPv4).
+grep -q '^func getIPv4(host string) (string, error) {$' vendor/github.com/rupor-github/gencfg/template.go
+sed -i 's/^func getIPv4(host string) (string, error) {$/&\n\treturn "127.0.0.1", nil/' \
+    vendor/github.com/rupor-github/gencfg/template.go
+
 mkdir -p "$tmp/pkg/bin"
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 \
     go build -mod=vendor -trimpath -ldflags="-s -w" -o "$tmp/pkg/bin/fbc" ./cmd/fbc
 chmod 0755 "$tmp/pkg/bin/fbc"
 install -m 0644 "$SCRIPT_DIR/fbc.yaml" "$tmp/pkg/bin/fbc.yaml"
+install -m 0644 "$SCRIPT_DIR/default.css" "$tmp/pkg/bin/default.css"
 
 file "$tmp/pkg/bin/fbc"
 

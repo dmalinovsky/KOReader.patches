@@ -13,7 +13,7 @@ This patch disables sticky keys — it's skipping duplicate keypresses of the sa
 
 Adds a **Convert to EPUB** button to the File Browser long-press menu for `.fb2` and `.fb2.zip` files, converting the book to `<name>.epub` (EPUB3) in the same folder using [fb2cng](https://github.com/rupor-github/fb2cng) while keeping the original FB2. Prompts before overwriting an existing `.epub` and refreshes the File Browser after completion.
 
-Install `bin/fbc` and `bin/fbc.yaml` from `fbc-linux-armv7.zip` into KOReader's data directory (for example `/mnt/ext1/applications/koreader/bin/` on PocketBook), or rebuild the slim ARMv7 binary (KFX and PDF engines omitted to stay small) via:
+Install `bin/fbc`, `bin/fbc.yaml`, and `bin/default.css` from the binary archive into KOReader's data directory (for example `/mnt/ext1/applications/koreader/bin/` on PocketBook), or rebuild the slim ARMv7 binary (KFX and PDF engines omitted to stay small) via:
 
 ```bash
 ./tools/build-fbc-armv7.sh

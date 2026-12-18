@@ -1,10 +1,11 @@
 version: 1
 document:
+  stylesheet_path: "bin/default.css"
   footnotes:
     mode: float
 logging:
   console:
-    level: none
+    level: normal
   file:
     level: none
     panic_destination_template: ""
