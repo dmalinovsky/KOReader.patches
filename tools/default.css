@@ -26,6 +26,18 @@ p.has-dropcap .dropcap {
     padding-right: 0.1em;
 }
 
+/* Heading sizes */
+h1 {
+    font-size: 140%;
+}
+h2,
+h3,
+h4,
+h5,
+h6 {
+    font-size: 120%;
+}
+
 /* Body title wrapper - controls page breaks and margins for entire title block including vignettes */
 .body-title {
     page-break-before: always;
