@@ -7,6 +7,7 @@ local EXPECTED_PATCHES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
+    "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
@@ -75,6 +76,10 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+        elseif name == "2-pb-open-drm-native.lua" then
+            check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
+            check(package.loaded["ffi/inkview"] == nil, name .. " must not eagerly require ffi/inkview at load time")
+            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         elseif name == "2-fb2-to-epub.lua" then
             check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
             check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
@@ -88,6 +93,11 @@ function M.run()
 
     local skip_src = readAll(mocks.REPO_ROOT .. "/2-skip-repaints.lua")
     check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
+
+    local open_drm_src = readAll(mocks.REPO_ROOT .. "/2-pb-open-drm-native.lua")
+    check(open_drm_src:match("ffi%.load") == nil, "2-pb-open-drm-native.lua must use require('ffi/inkview'), not ffi.load")
+    check(open_drm_src:find("(function(", 1, true) == nil,
+        "2-pb-open-drm-native.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
     check(s2pb_src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,

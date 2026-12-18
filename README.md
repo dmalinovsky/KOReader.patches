@@ -31,6 +31,10 @@ This patch adds block-ratio HQ color threshold for PocketBook Color devices, so 
 
 This patch handles frontlight toggle events via PocketBook hardware button, updating KOReader's status bar using PocketBook's InkView library.
 
+## [2-pb-open-drm-native.lua](2-pb-open-drm-native.lua)
+
+Opens `.acsm`, `.lcpl`, `.lcpdf`, and DRM-protected EPUB (`rights.xml` or `license.lcpl`) and PDF (`/EBX_HANDLER`, `/Adobe.PubSec`, or `/Adobe.APS`) books in PocketBook's native reader (`/ebrmain/bin/eink-reader.app`) via InkView `OpenBook`. Leaves KOReader running in the background so closing PBReader returns you to KOReader, and refreshes the File Browser after `.acsm` or `.lcpl` fulfillment. Enable KOReader's "Show unsupported files" File Browser setting to list `.acsm`, `.lcpl`, and `.lcpdf` files.
+
 ## [2-pb-send-to-pocketbook.lua](2-pb-send-to-pocketbook.lua)
 
 Adds a **Send-to-PocketBook sync** action under *Tools* (and as a bindable Dispatcher action) on PocketBook devices. When triggered, it connects to Wi-Fi, runs PocketBook's `send_to_pb.app`, powers the Wi-Fi radio back off afterward, refreshes the File Browser if open, and shows a success or failure toast.

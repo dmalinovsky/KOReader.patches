@@ -20,6 +20,7 @@ local PATCH_FILES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
+    "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
@@ -39,6 +40,8 @@ local function clearMockLogs(state)
     state.events_handled = {}
     state.margin_calls = {}
     state.exec_calls = {}
+    state.fm_open_calls = {}
+    state.reader_show_calls = {}
     state.sleep_durations = {}
 end
 
@@ -113,6 +116,7 @@ function M.run(cycles)
     local ReaderMenu = require("apps/reader/modules/readermenu")
     local FileManagerMenu = require("apps/filemanager/filemanagermenu")
     local FileManager = require("apps/filemanager/filemanager")
+    local filemanagerutil = require("apps/filemanager/filemanagerutil")
     local ReaderFont = require("apps/reader/modules/readerfont")
     local ReaderHighlight = require("apps/reader/modules/readerhighlight")
     local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
@@ -298,6 +302,24 @@ function M.run(cycles)
             FileManager.instance = nil
         end
 
+        -- Exercise 2-pb-open-drm-native.lua EPUB archive scan, .acsm open, and onResume refresh
+        local fm_inst = setmetatable({
+            onRefresh = function() state.counts.fm_refresh = state.counts.fm_refresh + 1 end,
+        }, { __index = FileManager })
+        FileManager.instance = fm_inst
+        weak_refs[fm_inst] = true
+        local plain_epub = "/tmp/soak_plain_" .. i .. ".epub"
+        local drm_epub = "/tmp/soak_drm_" .. i .. ".epub"
+        state.archives[plain_epub] = { { path = "META-INF/container.xml", data = "<container/>" } }
+        state.archives[drm_epub] = { { path = "META-INF/rights.xml", data = "<rights/>" } }
+        filemanagerutil.openFile(fm_inst, plain_epub)
+        filemanagerutil.openFile(fm_inst, drm_epub)
+        filemanagerutil.openFile(fm_inst, "/tmp/soak_loan_" .. i .. ".acsm")
+        fm_inst:onResume()
+        state.archives[plain_epub] = nil
+        state.archives[drm_epub] = nil
+        FileManager.instance = nil
+
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)
         Screen.panel_has_color = false
@@ -360,6 +382,9 @@ function M.run(cycles)
     check(state.counts.bb_copy == 0 and state.counts.bb_free == 0,
         string.format("unexpected Blitbuffer copy/free calls: copy=%d free=%d",
             state.counts.bb_copy, state.counts.bb_free))
+    check(state.counts.archiver_open == state.counts.archiver_close,
+        string.format("unbalanced archiver open/close calls: open=%d close=%d",
+            state.counts.archiver_open, state.counts.archiver_close))
     check(tasks_before_shutdown == 1,
         string.format("expected 1 active poll timer before shutdown, got %d", tasks_before_shutdown))
     check(state.standby_prevent_count == 0,

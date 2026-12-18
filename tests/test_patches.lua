@@ -1079,7 +1079,281 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 10 patches", passed))
+    -- 11. 2-pb-open-drm-native.lua
+    do
+        local function setupPatch(opts)
+            opts = opts or {}
+            local state = mocks.reset({
+                is_pocketbook = opts.is_pocketbook,
+                archives = opts.archives,
+            })
+            mocks.loadPatch("2-pb-open-drm-native.lua")
+            local FileManager = require("apps/filemanager/filemanager")
+            local ReaderUI = require("apps/reader/readerui")
+            local filemanagerutil = require("apps/filemanager/filemanagerutil")
+            local fm_inst = setmetatable({
+                refreshes = 0,
+                onRefresh = function(self)
+                    self.refreshes = self.refreshes + 1
+                    return true
+                end,
+            }, { __index = FileManager })
+            if opts.has_fm ~= false then
+                FileManager.instance = fm_inst
+            end
+            return state, FileManager, ReaderUI, filemanagerutil, fm_inst
+        end
+
+        local temp_idx = 0
+        local function withTempPdf(bytes, fn)
+            temp_idx = temp_idx + 1
+            local path = string.format("/tmp/test_open_drm_%d.pdf", temp_idx)
+            local f = assert(io.open(path, "wb"))
+            f:write(bytes)
+            f:close()
+            local ok, err = pcall(fn, path)
+            os.remove(path)
+            if not ok then
+                error(err, 0)
+            end
+        end
+
+        local function checkOpenBook(call, expected_path, expected_params, expected_flags, label)
+            check(call ~= nil and call.fn == "OpenBook"
+                and call.path == expected_path
+                and call.params == expected_params
+                and call.flags == expected_flags, label)
+        end
+
+        -- 11a. Non-PocketBook guard leaves hooks untouched
+        do
+            mocks.reset({ is_pocketbook = false })
+            local FileManager = require("apps/filemanager/filemanager")
+            local ReaderUI = require("apps/reader/readerui")
+            local filemanagerutil = require("apps/filemanager/filemanagerutil")
+            local orig_openFile = filemanagerutil.openFile
+            local orig_showReader = ReaderUI.showReader
+            local orig_onResume = FileManager.onResume
+            mocks.loadPatch("2-pb-open-drm-native.lua")
+            check(filemanagerutil.openFile == orig_openFile
+                and ReaderUI.showReader == orig_showReader
+                and FileManager.onResume == orig_onResume,
+                "non-PocketBook device exits early without wrapping hooks")
+        end
+
+        -- 11b. License files (.acsm/.lcpl/.lcpdf) launch OpenBook + selective onResume refresh
+        do
+            local state, _, _, filemanagerutil, fm_inst = setupPatch()
+            filemanagerutil.openFile(fm_inst, "/mnt/ext1/loan.acsm")
+            check(#state.inkview_calls == 1 and #state.fm_open_calls == 0
+                and state.counts.archiver_open == 0,
+                ".acsm skips KOReader open and Archiver")
+            checkOpenBook(state.inkview_calls[1], "/mnt/ext1/loan.acsm", nil, 3,
+                ".acsm opens via OpenBook with OB_ADDTOLAST|OB_WITHRETURN")
+            fm_inst:onResume()
+            check(fm_inst.refreshes == 1, "onResume refreshes FileManager once after .acsm")
+            fm_inst:onResume()
+            check(fm_inst.refreshes == 1, "second onResume does not refresh again")
+
+            filemanagerutil.openFile(fm_inst, "/mnt/ext1/loan.lcpl")
+            check(#state.inkview_calls == 2, ".lcpl triggers second InkView launch")
+            checkOpenBook(state.inkview_calls[2], "/mnt/ext1/loan.lcpl", nil, 3,
+                ".lcpl opens via OpenBook")
+            fm_inst:onResume()
+            check(fm_inst.refreshes == 2, "onResume refreshes FileManager after .lcpl")
+
+            filemanagerutil.openFile(fm_inst, "/mnt/ext1/book.lcpdf")
+            check(#state.inkview_calls == 3, ".lcpdf triggers third InkView launch")
+            checkOpenBook(state.inkview_calls[3], "/mnt/ext1/book.lcpdf", nil, 3,
+                ".lcpdf opens via OpenBook")
+            fm_inst:onResume()
+            check(fm_inst.refreshes == 2, "onResume does not refresh after .lcpdf")
+        end
+
+        -- 11c. EPUB DRM detection (rights.xml, license.lcpl vs font obfuscation & plain)
+        do
+            local epub_cases = {
+                {
+                    name = "Adobe ADEPT rights.xml",
+                    path = "/books/case_1.epub",
+                    drm = true,
+                    entries = {
+                        { path = "mimetype" },
+                        { path = "META-INF/rights.xml" },
+                    },
+                },
+                {
+                    name = "Adobe ADEPT rights.xml with spaces",
+                    path = "/mnt/ext1/Digital Editions/My Book.epub",
+                    drm = true,
+                    entries = {
+                        { path = "META-INF/rights.xml" },
+                    },
+                },
+                {
+                    name = "Readium LCP license.lcpl",
+                    path = "/books/case_3.epub",
+                    drm = true,
+                    entries = {
+                        { path = "META-INF/license.lcpl" },
+                    },
+                },
+                {
+                    name = "Readium LCP license.lcpl on epub3",
+                    path = "/books/case_4.epub3",
+                    drm = true,
+                    entries = {
+                        { path = "META-INF/license.lcpl" },
+                    },
+                },
+                {
+                    name = "font obfuscation only (encryption.xml without rights/lcpl)",
+                    path = "/books/case_5.epub",
+                    drm = false,
+                    entries = {
+                        { path = "META-INF/encryption.xml" },
+                        { path = "OEBPS/ch1.xhtml" },
+                    },
+                },
+                {
+                    name = "plain EPUB without DRM files",
+                    path = "/books/case_6.epub",
+                    drm = false,
+                    entries = {
+                        { path = "META-INF/container.xml" },
+                        { path = "OEBPS/ch1.xhtml" },
+                    },
+                },
+            }
+
+            for _, tc in ipairs(epub_cases) do
+                local state, _, _, filemanagerutil, fm_inst = setupPatch({
+                    archives = { [tc.path] = tc.entries },
+                })
+                filemanagerutil.openFile(fm_inst, tc.path)
+                if tc.drm then
+                    check(#state.inkview_calls == 1 and #state.fm_open_calls == 0
+                        and #state.reader_show_calls == 0,
+                        tc.name .. " skips KOReader open")
+                    checkOpenBook(state.inkview_calls[1], "/ebrmain/bin/eink-reader.app", tc.path, 3,
+                        tc.name .. " launches eink-reader.app via OpenBook")
+                else
+                    check(#state.inkview_calls == 0 and #state.fm_open_calls == 1
+                        and #state.reader_show_calls == 1,
+                        tc.name .. " passes through to KOReader")
+                end
+                check(state.counts.archiver_open == 1 and state.counts.archiver_close == 1,
+                    tc.name .. " scans archive once and closes cleanly")
+            end
+
+            -- Non-EPUB/PDF (.fb2) skips Archiver completely
+            local state, _, _, filemanagerutil, fm_inst = setupPatch()
+            filemanagerutil.openFile(fm_inst, "/books/war_and_peace.fb2")
+            check(state.counts.archiver_open == 0 and #state.fm_open_calls == 1
+                and #state.reader_show_calls == 1 and #state.inkview_calls == 0,
+                ".fb2 passes through without invoking Archiver")
+        end
+
+        -- 11d. PDF DRM detection (>128 KiB head/tail splits, compact Filter, Standard vs ADEPT)
+        do
+            local pad = string.rep("0", 140000)
+            local pdf_cases = {
+                {
+                    name = "ADEPT /EBX_HANDLER in tail",
+                    drm = true,
+                    bytes = "%PDF-1.6\n" .. pad .. "\ntrailer << /Encrypt 5 0 R >>\n5 0 obj << /Filter /EBX_HANDLER >>\n",
+                },
+                {
+                    name = "Linearized ADEPT /EBX_HANDLER in head",
+                    drm = true,
+                    bytes = "%PDF-1.6\n/Encrypt 3 0 R /Filter /EBX_HANDLER\n" .. pad .. "\n%%EOF",
+                },
+                {
+                    name = "Compact /Filter/EBX_HANDLER",
+                    drm = true,
+                    bytes = "%PDF-1.7\n<< /Encrypt 1 0 R /Filter/EBX_HANDLER >>\n%%EOF",
+                },
+                {
+                    name = "Adobe PubSec",
+                    drm = true,
+                    bytes = "%PDF-1.7\n<< /Encrypt 2 0 R /Filter /Adobe.PubSec >>\n%%EOF",
+                },
+                {
+                    name = "Adobe APS",
+                    drm = true,
+                    bytes = "%PDF-1.7\n<< /Encrypt 2 0 R /Filter /Adobe.APS >>\n%%EOF",
+                },
+                {
+                    name = "User password /Standard PDF",
+                    drm = false,
+                    bytes = "%PDF-1.7\n<< /Encrypt 2 0 R /Filter /Standard /V 2 >>\n%%EOF",
+                },
+                {
+                    name = "Plain PDF",
+                    drm = false,
+                    bytes = "%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF",
+                },
+            }
+
+            for _, tc in ipairs(pdf_cases) do
+                withTempPdf(tc.bytes, function(path)
+                    local state, _, _, filemanagerutil, fm_inst = setupPatch()
+                    filemanagerutil.openFile(fm_inst, path)
+                    if tc.drm then
+                        check(#state.inkview_calls == 1 and #state.fm_open_calls == 0
+                            and #state.reader_show_calls == 0,
+                            "PDF " .. tc.name .. " skips KOReader open")
+                        checkOpenBook(state.inkview_calls[1], "/ebrmain/bin/eink-reader.app", path, 3,
+                            "PDF " .. tc.name .. " opens via eink-reader.app OpenBook")
+                    else
+                        check(#state.inkview_calls == 0 and #state.fm_open_calls == 1
+                            and #state.reader_show_calls == 1,
+                            "PDF " .. tc.name .. " passes through to KOReader")
+                    end
+                end)
+            end
+        end
+
+        -- 11e. ReaderUI overlay tap, forced Open-With passthrough, and cold-start flags
+        do
+            local drm_epub = "/books/library_loan.epub"
+            local drm_entries = { { path = "META-INF/rights.xml" } }
+
+            -- Reader overlay tap (ui.document ~= nil) runs caller_pre_callback and opens natively
+            local state1, _, _, filemanagerutil = setupPatch({
+                archives = { [drm_epub] = drm_entries },
+            })
+            local pre_called = false
+            filemanagerutil.openFile({ document = {} }, drm_epub, function() pre_called = true end)
+            check(pre_called and #state1.inkview_calls == 1 and #state1.fm_open_calls == 0,
+                "ReaderUI overlay tap runs caller_pre_callback and skips KOReader open")
+            checkOpenBook(state1.inkview_calls[1], "/ebrmain/bin/eink-reader.app", drm_epub, 3,
+                "ReaderUI overlay tap opens DRM book via eink-reader.app OpenBook")
+
+            -- Open With forced provider bypasses native redirect
+            local state2, _, ReaderUI = setupPatch({
+                archives = { [drm_epub] = drm_entries },
+            })
+            local fake_prov = { provider = "crengine" }
+            ReaderUI:showReader(drm_epub, fake_prov, nil, true)
+            check(#state2.inkview_calls == 0 and #state2.reader_show_calls == 1
+                and state2.reader_show_calls[1].provider == fake_prov,
+                "forced Open-With provider skips native redirect")
+
+            -- Cold start (no FileManager.instance or ReaderUI.instance) uses OB_ADDTOLAST (1) only
+            local state3, _, ReaderUI3 = setupPatch({
+                has_fm = false,
+                archives = { [drm_epub] = drm_entries },
+            })
+            ReaderUI3:showReader(drm_epub)
+            check(#state3.inkview_calls == 1 and #state3.reader_show_calls == 0,
+                "cold-start ReaderUI:showReader intercepts DRM book")
+            checkOpenBook(state3.inkview_calls[1], "/ebrmain/bin/eink-reader.app", drm_epub, 1,
+                "cold-start ReaderUI:showReader launches eink-reader.app OpenBook with OB_ADDTOLAST only")
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 11 patches", passed))
 end
 
 return M

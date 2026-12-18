@@ -43,6 +43,7 @@ local MOCKED_MODULES = {
     "ffi/linux_input_h",
     "ffi/blitbuffer",
     "ffi/util",
+    "ffi/archiver",
     "userpatch",
     "dispatcher",
     "ui/uimanager",
@@ -62,6 +63,7 @@ local MOCKED_MODULES = {
     "ui/elements/reader_menu_order",
     "ui/elements/filemanager_menu_order",
     "document/credocument",
+    "apps/reader/readerui",
     "apps/reader/modules/readerview",
     "apps/reader/modules/readermenu",
     "apps/reader/modules/readerdogear",
@@ -70,6 +72,7 @@ local MOCKED_MODULES = {
     "apps/reader/modules/readeruserhyph",
     "apps/filemanager/filemanagermenu",
     "apps/filemanager/filemanager",
+    "apps/filemanager/filemanagerutil",
     "datastorage",
     "libs/libkoreader-lfs",
     "logger",
@@ -229,6 +232,9 @@ function M.reset(opts)
         exec_handler = nil,
         data_dir = opts.data_dir or ".",
         files = opts.files or {},
+        archives = opts.archives or {},
+        fm_open_calls = {},
+        reader_show_calls = {},
         sleep_durations = {},
         dispatcher_actions = {},
         counts = {
@@ -250,6 +256,9 @@ function M.reset(opts)
             uimanager_quit = 0,
             prevent_standby = 0,
             allow_standby = 0,
+            archiver_open = 0,
+            archiver_close = 0,
+            fm_refresh = 0,
         },
         scale_factor = opts.scale_factor or 2,
     }
@@ -318,10 +327,58 @@ function M.reset(opts)
                 p[0] = (p[0] + 17) % 256
             end
         end,
+        OpenBook = function(path, params, flags)
+            table.insert(state.inkview_calls, {
+                fn = "OpenBook",
+                path = path,
+                params = params,
+                flags = flags,
+            })
+            return 1
+        end,
     }
     package.preload["ffi/inkview"] = function() return inkview_mock end
     package.preload["ffi/inkview_h"] = function() return true end
     package.preload["ffi/linux_input_h"] = function() return true end
+
+    package.preload["ffi/archiver"] = function()
+        local Reader = {}
+        function Reader:new()
+            local o = { _opened = false }
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function Reader:open(path)
+            local arc_entries = state.archives[path]
+            if not arc_entries then
+                return nil
+            end
+            self._entries = arc_entries
+            self._opened = true
+            state.counts.archiver_open = state.counts.archiver_open + 1
+            return true
+        end
+        function Reader:iterate()
+            local idx = 0
+            local entries = self._entries or {}
+            return function()
+                idx = idx + 1
+                local e = entries[idx]
+                if not e then
+                    return nil
+                end
+                return { path = e.path, mode = e.mode or "file", size = #(e.data or "") }
+            end
+        end
+        function Reader:close()
+            if self._opened then
+                self._opened = false
+                self._entries = nil
+                state.counts.archiver_close = state.counts.archiver_close + 1
+            end
+        end
+        return { Reader = Reader }
+    end
 
     local Blitbuffer = {
         COLOR_BLACK = { r = 0, g = 0, b = 0, a = 255 },
@@ -926,7 +983,37 @@ function M.reset(opts)
     function FileManager.getMenuInstance()
         return FileManager.instance.file_chooser
     end
+    function FileManager:onRefresh()
+        state.counts.fm_refresh = state.counts.fm_refresh + 1
+        return true
+    end
     package.preload["apps/filemanager/filemanager"] = function() return FileManager end
+
+    local ReaderUI = { instance = nil }
+    function ReaderUI:showReader(file, provider, seamless, is_provider_forced, after_open_callback)
+        table.insert(state.reader_show_calls, {
+            file = file,
+            provider = provider,
+            seamless = seamless,
+            is_provider_forced = is_provider_forced,
+        })
+    end
+    package.preload["apps/reader/readerui"] = function() return ReaderUI end
+
+    package.preload["apps/filemanager/filemanagerutil"] = function()
+        return {
+            openFile = function(ui, file, caller_pre_callback, no_dialog, after_open_callback)
+                table.insert(state.fm_open_calls, {
+                    ui = ui,
+                    file = file,
+                    no_dialog = no_dialog,
+                })
+                if not ui or not ui.document then
+                    ReaderUI:showReader(file, nil, nil, nil, after_open_callback)
+                end
+            end,
+        }
+    end
 
     package.preload["datastorage"] = function()
         return {
