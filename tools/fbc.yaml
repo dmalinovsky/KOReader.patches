@@ -1,6 +1,12 @@
 version: 1
 document:
   stylesheet_path: "bin/default.css"
+  page_map:
+    enable: false
+  images:
+    optimize: false
+    cover:
+      resize: none
   footnotes:
     mode: float
 logging:
