@@ -57,6 +57,7 @@ local MOCKED_MODULES = {
     "ui/widget/spinwidget",
     "ui/widget/inputdialog",
     "ui/widget/infomessage",
+    "ui/widget/confirmbox",
     "ui/widget/sortwidget",
     "ui/elements/reader_menu_order",
     "ui/elements/filemanager_menu_order",
@@ -68,6 +69,8 @@ local MOCKED_MODULES = {
     "apps/reader/modules/readeruserhyph",
     "apps/filemanager/filemanagermenu",
     "apps/filemanager/filemanager",
+    "datastorage",
+    "libs/libkoreader-lfs",
     "logger",
     "gettext",
     "util",
@@ -224,6 +227,8 @@ function M.reset(opts)
         wait_event_handler = nil,
         exec_calls = {},
         exec_handler = nil,
+        data_dir = opts.data_dir or ".",
+        files = opts.files or {},
         sleep_durations = {},
         dispatcher_actions = {},
         counts = {
@@ -842,6 +847,15 @@ function M.reset(opts)
             new = function(_, o) return o end,
         }
     end
+    package.preload["ui/widget/confirmbox"] = function()
+        return {
+            new = function(_, o)
+                o = o or {}
+                o._is_confirmbox = true
+                return o
+            end,
+        }
+    end
     package.preload["ui/widget/sortwidget"] = function()
         return {
             new = function(_, o) return o end,
@@ -905,7 +919,56 @@ function M.reset(opts)
     package.preload["apps/filemanager/filemanagermenu"] = function() return FileManagerMenu end
 
     local FileManager = { instance = nil }
+    function FileManager:addFileDialogButtons(row_id, row_func)
+        self.file_dialog_added_buttons = self.file_dialog_added_buttons or { index = {} }
+        if self.file_dialog_added_buttons.index[row_id] == nil then
+            table.insert(self.file_dialog_added_buttons, row_func)
+            self.file_dialog_added_buttons.index[row_id] = #self.file_dialog_added_buttons
+        end
+    end
+    function FileManager:removeFileDialogButtons(row_id)
+        local index = self.file_dialog_added_buttons and self.file_dialog_added_buttons.index[row_id]
+        if index ~= nil then
+            table.remove(self.file_dialog_added_buttons, index)
+            if #self.file_dialog_added_buttons == 0 then
+                self.file_dialog_added_buttons = nil
+            else
+                self.file_dialog_added_buttons.index[row_id] = nil
+                for id, idx in pairs(self.file_dialog_added_buttons.index) do
+                    if idx > index then
+                        self.file_dialog_added_buttons.index[id] = idx - 1
+                    end
+                end
+            end
+        end
+    end
+    function FileManager.getMenuInstance()
+        return FileManager.instance.file_chooser
+    end
     package.preload["apps/filemanager/filemanager"] = function() return FileManager end
+
+    package.preload["datastorage"] = function()
+        return {
+            getDataDir = function()
+                return state.data_dir
+            end,
+        }
+    end
+
+    package.preload["libs/libkoreader-lfs"] = function()
+        return {
+            attributes = function(path, attr)
+                local mode = state.files[path]
+                if not mode then
+                    return nil
+                end
+                if attr == "mode" then
+                    return mode
+                end
+                return { mode = mode }
+            end,
+        }
+    end
 
     local ReaderFont = {}
     function ReaderFont:onSetFontSize(size)

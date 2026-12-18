@@ -16,6 +16,7 @@ local M = {}
 local PATCH_FILES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
+    "2-fb2-to-epub.lua",
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
@@ -112,12 +113,15 @@ function M.run(cycles)
     local ReaderView = require("apps/reader/modules/readerview")
     local ReaderMenu = require("apps/reader/modules/readermenu")
     local FileManagerMenu = require("apps/filemanager/filemanagermenu")
+    local FileManager = require("apps/filemanager/filemanager")
     local ReaderFont = require("apps/reader/modules/readerfont")
     local ReaderHighlight = require("apps/reader/modules/readerhighlight")
     local ReaderRolling = require("apps/reader/modules/readerrolling")
     local ReaderUserHyph = require("apps/reader/modules/readeruserhyph")
     local menu_order = require("ui/elements/reader_menu_order")
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
+    state.files["./bin/fbc"] = "file"
+    state.files["./bin/fbc.yaml"] = "file"
 
     -- Let 2-skip-repaints pass its 15s startup deadline and unhook cleanly
     local wrapped_force_repaint = UIManager.forceRePaint
@@ -250,10 +254,38 @@ function M.run(cycles)
         state.battery.charging = (i % 2) == 0
         UIManager:broadcastEvent(Event:new(state.battery.charging and "Charging" or "NotCharging"))
 
-        -- Periodic Send-to-PocketBook sync cycle
+        -- Exercise 2-fb2-to-epub.lua dialog row check and periodic conversion + Send-to-PocketBook sync
+        local fb2_row_fn = FileManager.file_dialog_added_buttons[1]
+        fb2_row_fn("/tmp/book_" .. i .. ".fb2", true)
+        fb2_row_fn("/tmp/book_" .. i .. ".fb2.zip", true)
+        fb2_row_fn("/tmp/book_" .. i .. ".epub", true)
+        fb2_row_fn("/tmp/dir_" .. i .. ".fb2", false)
         if i % 20 == 0 then
             fm_menu:onPBSendToPocketBookSync()
             mocks.advanceTime(2.0)
+
+            local fm_refreshes = 0
+            local fm_dialog = {}
+            local fm_inst = {
+                file_chooser = { file_dialog = fm_dialog },
+                onRefresh = function() fm_refreshes = fm_refreshes + 1 end,
+            }
+            FileManager.instance = fm_inst
+            weak_refs[fm_dialog] = true
+            weak_refs[fm_inst] = true
+            local fb2_path = "/tmp/soak_" .. i .. ".fb2"
+            local epub_path = "/tmp/soak_" .. i .. ".epub"
+            state.exec_handler = function()
+                state.files[epub_path] = "file"
+                return 0
+            end
+            fb2_row_fn(fb2_path, true)[1].callback()
+            mocks.advanceTime(2.0)
+            check(fm_refreshes == 1 and state.standby_prevent_count == 0,
+                "soak expected FileManager refresh and balanced standby after EPUB conversion")
+            state.files[epub_path] = nil
+            state.exec_handler = nil
+            FileManager.instance = nil
         end
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full

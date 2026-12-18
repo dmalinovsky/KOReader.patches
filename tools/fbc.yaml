@@ -1,0 +1,10 @@
+version: 1
+document:
+  footnotes:
+    mode: float
+logging:
+  console:
+    level: none
+  file:
+    level: none
+    panic_destination_template: ""

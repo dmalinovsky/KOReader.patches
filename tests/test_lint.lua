@@ -3,6 +3,7 @@ local mocks = require("tests.mocks")
 local EXPECTED_PATCHES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
+    "2-fb2-to-epub.lua",
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
@@ -74,6 +75,11 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+        elseif name == "2-fb2-to-epub.lua" then
+            check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
+            check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
+            check(package.loaded["ui/widget/confirmbox"] == nil, name .. " must not eagerly require ConfirmBox at load time")
+            check(package.loaded["ui/widget/infomessage"] == nil, name .. " must not eagerly require InfoMessage at load time")
         end
     end
 
@@ -89,6 +95,10 @@ function M.run()
     check(s2pb_src:match('" net off >/dev/null 2>&1"') ~= nil,
         "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
     check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
+
+    local fb2_src = readAll(mocks.REPO_ROOT .. "/2-fb2-to-epub.lua")
+    check(fb2_src:find("(function(", 1, true) == nil,
+        "2-fb2-to-epub.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

@@ -555,20 +555,20 @@ function M.run()
         check(UIManager.forceRePaint ~= wrapped, "forceRePaint self-unhooks after deadline")
     end
 
+    local function hasExecCall(state, needle, exact)
+        for _, cmd in ipairs(state.exec_calls) do
+            if exact and cmd == needle or not exact and cmd:find(needle, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
     -- 9. 2-pb-send-to-pocketbook.lua
     do
         local function hasInkviewCall(state, fn, v)
             for _, call in ipairs(state.inkview_calls) do
                 if call.fn == fn and (v == nil or call.v == v) then
-                    return true
-                end
-            end
-            return false
-        end
-
-        local function hasExecCall(state, needle, exact)
-            for _, cmd in ipairs(state.exec_calls) do
-                if exact and cmd == needle or not exact and cmd:find(needle, 1, true) then
                     return true
                 end
             end
@@ -850,7 +850,173 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 10 patches", passed))
+    -- 11. 2-fb2-to-epub.lua
+    do
+        local function setupPatch(opts)
+            opts = opts or {}
+            local files = {}
+            if opts.has_bin ~= false then
+                files["./bin/fbc"] = "file"
+            end
+            if opts.has_cfg then
+                files["./bin/fbc.yaml"] = "file"
+            end
+            if opts.files then
+                for k, v in pairs(opts.files) do
+                    files[k] = v
+                end
+            end
+            local state = mocks.reset({ data_dir = opts.data_dir, files = files })
+            mocks.loadPatch("2-fb2-to-epub.lua")
+            local FileManager = require("apps/filemanager/filemanager")
+            local refreshes = 0
+            local file_dialog = { _is_file_dialog = true }
+            FileManager.instance = {
+                file_chooser = { file_dialog = file_dialog },
+                onRefresh = function()
+                    refreshes = refreshes + 1
+                end,
+            }
+            local row_func = FileManager.file_dialog_added_buttons[1]
+            return state, FileManager, row_func, file_dialog, function() return refreshes end
+        end
+
+        -- 11a. Button visibility and extension mapping (.fb2 / .fb2.zip, case-insensitive)
+        do
+            local _, FileManager, row_func = setupPatch()
+            check(#FileManager.file_dialog_added_buttons == 1
+                and FileManager.file_dialog_added_buttons.index.fb2_to_epub == 1,
+                "registers fb2_to_epub row on FileManager")
+            check(row_func("/books/novel.fb2", false) == nil, "hides button for directories even with .fb2 name")
+            check(row_func("/books/novel.epub", true) == nil, "hides button for .epub files")
+            check(row_func("/books/archive.zip", true) == nil, "hides button for plain .zip files")
+            for _, src in ipairs({ "/books/a.fb2", "/books/b.FB2", "/books/c.fb2.zip", "/books/d.FB2.ZIP" }) do
+                local row = row_func(src, true)
+                check(row ~= nil and #row == 1 and row[1].text == "Convert to EPUB",
+                    "shows Convert to EPUB button for " .. src)
+            end
+        end
+
+        -- 11b. Missing fbc binary shows clear path error toast and balances standby
+        do
+            local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_bin = false })
+            local row = row_func("/books/test.fb2", true)
+            row[1].callback()
+            check(#state.closed_widgets == 1 and state.closed_widgets[1] == file_dialog,
+                "closes file_dialog before missing-binary error")
+            check(#state.exec_calls == 0 and #state.shown_widgets == 1
+                and state.shown_widgets[1].text:find("./bin/fbc", 1, true) ~= nil
+                and state.standby_prevent_count == 1 and getRefreshes() == 0,
+                "shows missing fbc path toast with standby held and skips execution")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "releases standby after missing-binary toast expires")
+        end
+
+        -- 11c. .fb2 conversion with fbc.yaml, POSIX apostrophe/Cyrillic quoting, and tickAfterNext
+        do
+            local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_cfg = true })
+            local src = "/mnt/ext1/Книга 'Тест' 1.fb2"
+            local out = "/mnt/ext1/Книга 'Тест' 1.epub"
+            state.exec_handler = function()
+                state.files[out] = "file"
+                return 0
+            end
+
+            row_func(src, true)[1].callback()
+            check(#state.closed_widgets == 1 and state.closed_widgets[1] == file_dialog,
+                "closes file_dialog on tap")
+            check(#state.shown_widgets == 1 and state.shown_widgets[1].text == "Converting to EPUB…"
+                and #state.exec_calls == 0,
+                "paints status banner before blocking conversion")
+
+            mocks.advanceTime(0)
+            local expected_cmd = "'./bin/fbc' -c './bin/fbc.yaml' convert --to epub3 -o '/mnt/ext1/Книга '\\''Тест'\\'' 1.epub' '/mnt/ext1/Книга '\\''Тест'\\'' 1.fb2' >/dev/null 2>&1"
+            check(#state.exec_calls == 1 and hasExecCall(state, expected_cmd, true),
+                "runs properly single-quoted command with -c fbc.yaml")
+            check(#state.closed_widgets == 2 and getRefreshes() == 1
+                and state.shown_widgets[#state.shown_widgets].text == "Converted to EPUB"
+                and state.standby_prevent_count == 1,
+                "closes banner, refreshes FileManager, and holds standby for 2s success toast")
+
+            mocks.advanceTime(2.0)
+            check(#state.closed_widgets == 3 and state.standby_prevent_count == 0 and #state.tasks == 0,
+                "closes success toast and releases standby after 2s")
+        end
+
+        -- 11d. .fb2.zip without fbc.yaml omits -c and early toast close balances standby once
+        do
+            local state, _, row_func, _, getRefreshes = setupPatch({ has_cfg = false })
+            local src = "/mnt/ext1/Books/Роман.fb2.zip"
+            local out = "/mnt/ext1/Books/Роман.epub"
+            state.exec_handler = function()
+                state.files[out] = "file"
+                return true
+            end
+
+            row_func(src, true)[1].callback()
+            mocks.advanceTime(0)
+            local expected_cmd = "'./bin/fbc' convert --to epub3 -o '/mnt/ext1/Books/Роман.epub' '/mnt/ext1/Books/Роман.fb2.zip' >/dev/null 2>&1"
+            check(#state.exec_calls == 1 and hasExecCall(state, expected_cmd, true) and getRefreshes() == 1,
+                "strips .fb2.zip to .epub and omits -c when fbc.yaml is absent")
+
+            local toast = state.shown_widgets[#state.shown_widgets]
+            require("ui/uimanager"):close(toast)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
+                "early toast close unschedules timeout and releases standby once")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
+                "timeout does not double-release standby after early close")
+        end
+
+        -- 11e. Existing .epub opens ConfirmBox; cancel skips, Overwrite passes --overwrite
+        do
+            local state, _, row_func, _, getRefreshes = setupPatch({
+                has_cfg = true,
+                files = { ["/mnt/ext1/book.epub"] = "file" },
+            })
+            row_func("/mnt/ext1/book.fb2", true)[1].callback()
+            local cb = state.shown_widgets[#state.shown_widgets]
+            check(cb._is_confirmbox == true and cb.ok_text == "Overwrite" and #state.exec_calls == 0 and #state.tasks == 0,
+                "prompts with Overwrite ConfirmBox when destination .epub already exists")
+
+            require("ui/uimanager"):close(cb)
+            check(#state.exec_calls == 0 and getRefreshes() == 0, "cancelling ConfirmBox leaves file untouched")
+
+            state.exec_handler = function() return 0 end
+            cb.ok_callback()
+            check(state.shown_widgets[#state.shown_widgets].text == "Converting to EPUB…",
+                "confirming Overwrite shows converting banner")
+            mocks.advanceTime(0)
+            check(hasExecCall(state, "--overwrite") and getRefreshes() == 1
+                and state.shown_widgets[#state.shown_widgets].text == "Converted to EPUB",
+                "passes --overwrite and refreshes on confirmed overwrite")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0, "releases standby after overwrite toast")
+        end
+
+        -- 11f. Non-zero exit or exit 0 with missing output file skips refresh and shows error toast
+        do
+            for _, tc in ipairs({
+                { name = "non-zero exit", handler = function() return 256 end },
+                { name = "missing output file", handler = function() return 0 end },
+            }) do
+                local state, _, row_func, _, getRefreshes = setupPatch({ has_cfg = true })
+                state.exec_handler = tc.handler
+                row_func("/mnt/ext1/broken.fb2", true)[1].callback()
+                mocks.advanceTime(0)
+                check(getRefreshes() == 0
+                    and state.shown_widgets[#state.shown_widgets].text == "EPUB conversion failed"
+                    and state.standby_prevent_count == 1,
+                    "shows conversion failed toast without refresh on " .. tc.name)
+                mocks.advanceTime(2.0)
+                check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                    "releases standby after error toast on " .. tc.name)
+            end
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 11 patches", passed))
 end
 
 return M

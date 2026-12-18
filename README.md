@@ -9,6 +9,16 @@ This patch saves font size as default after its change. If you're wearing glasse
 
 This patch disables sticky keys — it's skipping duplicate keypresses of the same key within specified time interval. It's useful for the devices with hardware problems.
 
+## [2-fb2-to-epub.lua](2-fb2-to-epub.lua)
+
+Adds a **Convert to EPUB** button to the File Browser long-press menu for `.fb2` and `.fb2.zip` files, converting the book to `<name>.epub` (EPUB3) in the same folder using [fb2cng](https://github.com/rupor-github/fb2cng) while keeping the original FB2. Prompts before overwriting an existing `.epub` and refreshes the File Browser after completion.
+
+Install `bin/fbc` and `bin/fbc.yaml` from `fbc-linux-armv7.zip` into KOReader's data directory (for example `/mnt/ext1/applications/koreader/bin/` on PocketBook), or rebuild the slim ARMv7 binary (KFX and PDF engines omitted to stay small) via:
+
+```bash
+./tools/build-fbc-armv7.sh
+```
+
 ## [2-open-url.lua](2-open-url.lua)
 
 This patch adds a new context menu item to open the selected text as an URL in the browser. Sometimes books don't have URLs formatted as hyperlinks, and this way one can open them regardless.
