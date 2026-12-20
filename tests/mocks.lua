@@ -57,6 +57,7 @@ local MOCKED_MODULES = {
     "ui/widget/progresswidget",
     "ui/widget/spinwidget",
     "ui/widget/inputdialog",
+    "ui/widget/notification",
     "ui/widget/infomessage",
     "ui/widget/confirmbox",
     "ui/widget/sortwidget",
@@ -628,7 +629,9 @@ function M.reset(opts)
     end
     function UIManager:show(widget)
         table.insert(state.shown_widgets, widget)
-        if widget and widget.timeout then
+        if widget and type(widget.onShow) == "function" then
+            widget:onShow()
+        elseif widget and widget.timeout then
             widget._timeout_func = function()
                 widget._timeout_func = nil
                 UIManager:close(widget)
@@ -638,14 +641,18 @@ function M.reset(opts)
     end
     function UIManager:close(widget)
         table.insert(state.closed_widgets, widget)
-        if widget and widget._timeout_func then
-            UIManager:unschedule(widget._timeout_func)
-            widget._timeout_func = nil
-        end
-        if widget and widget.dismiss_callback then
-            local cb = widget.dismiss_callback
-            widget.dismiss_callback = nil
-            cb()
+        if widget and type(widget.onCloseWidget) == "function" then
+            widget:onCloseWidget()
+        else
+            if widget and widget._timeout_func then
+                UIManager:unschedule(widget._timeout_func)
+                widget._timeout_func = nil
+            end
+            if widget and widget.dismiss_callback then
+                local cb = widget.dismiss_callback
+                widget.dismiss_callback = nil
+                cb()
+            end
         end
     end
     function UIManager:forceRePaint(...)
@@ -909,10 +916,79 @@ function M.reset(opts)
             end,
         }
     end
-    package.preload["ui/widget/infomessage"] = function()
-        return {
-            new = function(_, o) return o end,
+    package.preload["ui/widget/notification"] = function()
+        local Notification = {
+            timeout = 2,
         }
+        function Notification:new(o)
+            o = o or {}
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function Notification:onShow()
+            if self.timeout then
+                self._timeout_func = function()
+                    self._timeout_func = nil
+                    UIManager:close(self)
+                end
+                UIManager:scheduleIn(self.timeout, self._timeout_func)
+            end
+            return true
+        end
+        function Notification:onCloseWidget()
+            if self._timeout_func then
+                UIManager:unschedule(self._timeout_func)
+                self._timeout_func = nil
+            end
+        end
+        return Notification
+    end
+    package.preload["ui/widget/infomessage"] = function()
+        local InfoMessage = {}
+        function InfoMessage:new(o)
+            o = o or {}
+            if o.show_delay then
+                o.invisible = true
+            end
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function InfoMessage:onShow()
+            if self.show_delay and self.invisible then
+                self._delayed_show_action = function()
+                    self._delayed_show_action = nil
+                    self.invisible = false
+                    self:onShow()
+                end
+                UIManager:scheduleIn(self.show_delay, self._delayed_show_action)
+                return true
+            end
+            if self.timeout then
+                self._timeout_func = function()
+                    self._timeout_func = nil
+                    UIManager:close(self)
+                end
+                UIManager:scheduleIn(self.timeout, self._timeout_func)
+            end
+            return true
+        end
+        function InfoMessage:onCloseWidget()
+            if self._timeout_func then
+                UIManager:unschedule(self._timeout_func)
+                self._timeout_func = nil
+            end
+            if self._delayed_show_action then
+                UIManager:unschedule(self._delayed_show_action)
+                self._delayed_show_action = nil
+            end
+            if self.dismiss_callback then
+                self.dismiss_callback()
+                if not self.is_infomessage then
+                    self.dismiss_callback = nil
+                end
+            end
+        end
+        return InfoMessage
     end
     package.preload["ui/widget/confirmbox"] = function()
         return {

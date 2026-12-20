@@ -83,13 +83,9 @@ local function runSync(status_msg)
     else
         text = _("Send-to-PocketBook sync failed")
     end
-    UIManager:preventStandby()
     UIManager:show(InfoMessage:new{
         text = text,
         timeout = TOAST_TIMEOUT_S,
-        dismiss_callback = function()
-            UIManager:allowStandby()
-        end,
     })
 end
 

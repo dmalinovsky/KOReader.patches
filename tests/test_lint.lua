@@ -8,6 +8,7 @@ local EXPECTED_PATCHES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
+    "2-pb-notification-standby.lua",
     "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-reader-header.lua",
@@ -117,6 +118,10 @@ function M.run()
     local fm_size_src = readAll(mocks.REPO_ROOT .. "/2-fm-unopened-filesize.lua")
     check(fm_size_src:find("(function(", 1, true) == nil,
         "2-fm-unopened-filesize.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
+
+    local notif_standby_src = readAll(mocks.REPO_ROOT .. "/2-pb-notification-standby.lua")
+    check(notif_standby_src:find("(function(", 1, true) == nil,
+        "2-pb-notification-standby.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

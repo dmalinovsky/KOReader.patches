@@ -38,16 +38,10 @@ local function fb2ToEpubTarget(file)
     end
 end
 
-local function allowStandby()
-    UIManager:allowStandby()
-end
-
 local function showToast(text)
-    UIManager:preventStandby()
     UIManager:show(InfoMessage:new{
         text = text,
         timeout = TOAST_TIMEOUT_S,
-        dismiss_callback = allowStandby,
     })
 end
 

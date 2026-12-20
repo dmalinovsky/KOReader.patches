@@ -815,12 +815,12 @@ function M.run()
             local toast = state.shown_widgets[#state.shown_widgets]
             check(toast.timeout == 2 and toast.text == "Send-to-PocketBook sync succeeded",
                 "shows 2s success toast")
-            check(state.standby_prevent_count == 1 and #state.tasks == 1,
-                "holds standby off and schedules toast timeout")
+            check(state.standby_prevent_count == 0 and #state.tasks == 1,
+                "schedules toast timeout without holding standby directly")
 
             mocks.advanceTime(2.0)
             check(#state.closed_widgets == 2 and state.standby_prevent_count == 0 and #state.tasks == 0,
-                "closes toast and releases standby hold after 2s timeout")
+                "closes toast after 2s timeout")
         end
 
         -- 9d. Already-connected Wi-Fi skips net on, unschedules keepWifiAlive, and early dismissal cleans up
@@ -845,22 +845,22 @@ function M.run()
                 and hasInkviewCall(state, "WiFiPower", 0)
                 and hasExecCall(state, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true),
                 "runs full synchronous teardown on pre-connected Wi-Fi")
-            check(#state.tasks == 1 and state.tasks[1].sec == 2 and state.standby_prevent_count == 1,
-                "unschedules keepWifiAlive and keeps only toast timeout with standby held")
+            check(#state.tasks == 1 and state.tasks[1].sec == 2 and state.standby_prevent_count == 0,
+                "unschedules keepWifiAlive and keeps only toast timeout")
             check(refreshes == 1, "refreshes active FileManager after sync")
 
             local UIManager = require("ui/uimanager")
             local toast = state.shown_widgets[#state.shown_widgets]
             UIManager:close(toast)
-            check(#state.tasks == 0 and state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
-                "early toast close unschedules timeout and releases standby once")
+            check(#state.tasks == 0 and state.standby_prevent_count == 0,
+                "early toast close unschedules timeout cleanly")
 
             mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
-                "timeout does not fire or double-release standby after early close")
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "timeout does not fire after early close")
         end
 
-        -- 9e. NetConnect failure and send_to_pb.app failure paths run full teardown and release standby
+        -- 9e. NetConnect failure and send_to_pb.app failure paths run full teardown
         do
             local state, fm_menu = setupPatch({ wifi_on = false, net_connect_ret = -11 })
             local refreshes = 0
@@ -877,11 +877,11 @@ function M.run()
                 and hasExecCall(state, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true),
                 "runs full synchronous teardown after NetConnect failure")
             check(refreshes == 0 and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi"
-                and state.standby_prevent_count == 1,
-                "shows Wi-Fi failure toast with standby held and skips FileManager refresh")
+                and state.standby_prevent_count == 0,
+                "shows Wi-Fi failure toast and skips FileManager refresh")
             mocks.advanceTime(2.0)
             check(state.standby_prevent_count == 0 and #state.tasks == 0,
-                "releases standby after Wi-Fi failure toast expires")
+                "closes Wi-Fi failure toast after timeout")
 
             local state_err, fm_err = setupPatch({ wifi_on = true, wifi_connected = true })
             local err_refreshes = 0
@@ -899,11 +899,11 @@ function M.run()
                 and hasInkviewCall(state_err, "WiFiPower", 0)
                 and hasExecCall(state_err, "/ebrmain/bin/netagent wifi off >/dev/null 2>&1", true)
                 and state_err.shown_widgets[#state_err.shown_widgets].text == "Send-to-PocketBook sync failed"
-                and state_err.standby_prevent_count == 1,
-                "shows sync failure toast with standby held and runs full teardown on non-zero exit")
+                and state_err.standby_prevent_count == 0,
+                "shows sync failure toast and runs full teardown on non-zero exit")
             mocks.advanceTime(2.0)
             check(state_err.standby_prevent_count == 0 and #state_err.tasks == 0,
-                "releases standby after sync failure toast expires")
+                "closes sync failure toast after timeout")
         end
     end
 
@@ -954,7 +954,7 @@ function M.run()
             end
         end
 
-        -- 10b. Missing fbc binary logs to crash.log, shows clear path toast, and balances standby
+        -- 10b. Missing fbc binary logs to crash.log and shows clear path toast
         do
             local state, _, row_func, file_dialog, getRefreshes = setupPatch({ has_bin = false })
             local row = row_func("/books/test.fb2", true)
@@ -965,11 +965,11 @@ function M.run()
                 and state.shown_widgets[1].text:find("./bin/fbc", 1, true) ~= nil
                 and #state.logs == 1 and state.logs[1].level == "err"
                 and state.logs[1].msg:find("./bin/fbc", 1, true) ~= nil
-                and state.standby_prevent_count == 1 and getRefreshes() == 0,
-                "logs missing binary, shows path toast with standby held, and skips execution")
+                and state.standby_prevent_count == 0 and getRefreshes() == 0,
+                "logs missing binary, shows path toast without holding standby, and skips execution")
             mocks.advanceTime(2.0)
             check(state.standby_prevent_count == 0 and #state.tasks == 0,
-                "releases standby after missing-binary toast expires")
+                "closes missing-binary toast after timeout")
         end
 
         -- 10c. .fb2 conversion with fbc.yaml, POSIX apostrophe/Cyrillic quoting, and tickAfterNext
@@ -995,15 +995,15 @@ function M.run()
                 "runs quoted command with -c fbc.yaml, --overwrite, and stderr left open")
             check(#state.closed_widgets == 2 and getRefreshes() == 1
                 and state.shown_widgets[#state.shown_widgets].text == "Converted to EPUB"
-                and state.standby_prevent_count == 1,
-                "closes banner, refreshes FileManager, and holds standby for 2s success toast")
+                and state.standby_prevent_count == 0,
+                "closes banner, refreshes FileManager, and shows 2s success toast without holding standby")
 
             mocks.advanceTime(2.0)
             check(#state.closed_widgets == 3 and state.standby_prevent_count == 0 and #state.tasks == 0,
-                "closes success toast and releases standby after 2s")
+                "closes success toast after 2s")
         end
 
-        -- 10d. .fb2.zip without fbc.yaml omits -c and early toast close balances standby once
+        -- 10d. .fb2.zip without fbc.yaml omits -c and early toast close cleans up timer
         do
             local state, _, row_func, _, getRefreshes = setupPatch({ has_cfg = false })
             local src = "/mnt/ext1/Books/Роман.fb2.zip"
@@ -1021,11 +1021,11 @@ function M.run()
 
             local toast = state.shown_widgets[#state.shown_widgets]
             require("ui/uimanager"):close(toast)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
-                "early toast close unschedules timeout and releases standby once")
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "early toast close unschedules timeout cleanly")
             mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
-                "timeout does not double-release standby after early close")
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "timeout does not fire after early close")
         end
 
         -- 10e. Existing .epub opens ConfirmBox; cancel skips, Overwrite runs conversion
@@ -1051,7 +1051,7 @@ function M.run()
                 and state.shown_widgets[#state.shown_widgets].text == "Converted to EPUB",
                 "passes --overwrite and refreshes on confirmed overwrite")
             mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0, "releases standby after overwrite toast")
+            check(state.standby_prevent_count == 0 and #state.tasks == 0, "closes overwrite toast after timeout")
         end
 
         -- 10f. Non-zero exit or exit 0 with missing output file logs details to crash.log and skips refresh
@@ -1070,11 +1070,11 @@ function M.run()
                     and state.logs[1].msg:find("ret=", 1, true) ~= nil
                     and state.logs[1].msg:find("out_exists=", 1, true) ~= nil
                     and state.shown_widgets[#state.shown_widgets].text == "EPUB conversion failed"
-                    and state.standby_prevent_count == 1,
+                    and state.standby_prevent_count == 0,
                     "logs conversion failure, shows error toast without refresh on " .. tc.name)
                 mocks.advanceTime(2.0)
                 check(state.standby_prevent_count == 0 and #state.tasks == 0,
-                    "releases standby after error toast on " .. tc.name)
+                    "closes error toast after timeout on " .. tc.name)
             end
         end
     end
@@ -1501,7 +1501,138 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 12 patches", passed))
+    -- 13. 2-pb-notification-standby.lua
+    do
+        local function setupPatch(opts)
+            local state = mocks.reset(opts or {})
+            mocks.loadPatch("2-pb-notification-standby.lua")
+            local UIManager = require("ui/uimanager")
+            local Notification = require("ui/widget/notification")
+            local InfoMessage = require("ui/widget/infomessage")
+            return state, UIManager, Notification, InfoMessage
+        end
+
+        -- 13a. Notification default 2s timeout prevents standby and releases on expiry
+        do
+            local state, UIManager, Notification = setupPatch()
+            local n = Notification:new{ text = "Brightness 50%" }
+            UIManager:show(n)
+            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 1 and #state.tasks == 1,
+                "Notification prevents standby while 2s timer runs")
+
+            mocks.advanceTime(1.9)
+            check(state.standby_prevent_count == 1, "standby remains prevented before timeout expires")
+
+            mocks.advanceTime(0.2)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
+                "Notification releases standby when 2s timer fires")
+        end
+
+        -- 13b. Early dismissal releases standby immediately; duplicate close does not underflow
+        do
+            local state, UIManager, Notification = setupPatch()
+            local n = Notification:new{ text = "Font size 22" }
+            UIManager:show(n)
+            UIManager:close(n)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
+                "early close unschedules timer and releases standby immediately")
+
+            UIManager:close(n)
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
+                "duplicate close and elapsed time do not double-release standby")
+        end
+
+        -- 13c. Stacked Notifications refcount standby until the last one closes
+        do
+            local state, UIManager, Notification = setupPatch()
+            local n1 = Notification:new{ text = "First", timeout = 2 }
+            local n2 = Notification:new{ text = "Second", timeout = 4 }
+            UIManager:show(n1)
+            UIManager:show(n2)
+            check(state.standby_prevent_count == 2, "stacked Notifications hold standby twice")
+
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 1, "closing first Notification keeps standby held for second")
+
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0, "closing last Notification releases standby")
+        end
+
+        -- 13d. Untimed Notification and InfoMessage (including show_delay without timeout) do not hold standby
+        do
+            local state, UIManager, Notification, InfoMessage = setupPatch()
+            local n = Notification:new{ text = "Persistent", timeout = false }
+            local m1 = InfoMessage:new{ text = "Modal dialog" }
+            local m2 = InfoMessage:new{ text = "Delayed modal", show_delay = 1 }
+            UIManager:show(n)
+            UIManager:show(m1)
+            UIManager:show(m2)
+            mocks.advanceTime(1.5)
+            check(state.standby_prevent_count == 0 and state.counts.prevent_standby == 0,
+                "untimed Notification and InfoMessage never call preventStandby")
+            UIManager:close(n)
+            UIManager:close(m1)
+            UIManager:close(m2)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 0,
+                "closing untimed widgets never calls allowStandby")
+        end
+
+        -- 13e. Timed InfoMessage: plain, show_delay + timeout, and Trapper-style re-show
+        do
+            local state, UIManager, _, InfoMessage = setupPatch()
+            local m = InfoMessage:new{ text = "Saved", timeout = 3 }
+            UIManager:show(m)
+            check(state.standby_prevent_count == 1, "plain timed InfoMessage holds standby")
+            mocks.advanceTime(3.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
+                "plain timed InfoMessage releases standby on expiry")
+
+            local delayed = InfoMessage:new{ text = "Delayed toast", show_delay = 1, timeout = 2 }
+            UIManager:show(delayed)
+            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 2,
+                "delayed timed InfoMessage holds standby once on initial show")
+            mocks.advanceTime(1.0)
+            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 2,
+                "second onShow after show_delay does not double-prevent standby")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 2,
+                "delayed timed InfoMessage releases standby once on expiry")
+
+            local reusable = InfoMessage:new{
+                text = "Reusable",
+                timeout = 2,
+                is_infomessage = true,
+                dismiss_callback = function() end,
+            }
+            UIManager:show(reusable)
+            UIManager:close(reusable)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 3,
+                "reusable InfoMessage releases standby on first close")
+            UIManager:show(reusable)
+            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 4,
+                "re-showing reusable InfoMessage acquires standby again")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 4,
+                "re-shown reusable InfoMessage releases standby on expiry")
+        end
+
+        -- 13f. Non-PocketBook device guard is a no-op
+        do
+            local state, UIManager, Notification, InfoMessage = setupPatch({ is_pocketbook = false })
+            local n = Notification:new{ text = "Non-PB" }
+            local m = InfoMessage:new{ text = "Non-PB", timeout = 2 }
+            UIManager:show(n)
+            UIManager:show(m)
+            check(state.standby_prevent_count == 0 and state.counts.prevent_standby == 0,
+                "non-PocketBook device leaves Notification and InfoMessage unpatched")
+            mocks.advanceTime(2.0)
+            check(state.standby_prevent_count == 0 and #state.tasks == 0,
+                "non-PocketBook popups still expire cleanly without standby calls")
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 13 patches", passed))
 end
 
 return M
