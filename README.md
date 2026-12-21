@@ -47,6 +47,10 @@ Opens `.acsm`, `.lcpl`, `.lcpdf`, and DRM-protected EPUB (`rights.xml` or `licen
 
 Adds a **Send-to-PocketBook sync** action under *Tools* (and as a bindable Dispatcher action) on PocketBook devices. When triggered, it connects to Wi-Fi, runs PocketBook's `send_to_pb.app`, powers the Wi-Fi radio back off afterward, refreshes the File Browser if open, and shows a success or failure toast.
 
+## [2-pb-syslogger.lua](2-pb-syslogger.lua)
+
+Zero-UI PocketBook logger that persists incremental `dmesg` output and compact memory, RSS, battery, and uptime summaries to `syslogs/current.log` (with `fsync` and a 512 KiB rolling cap). Rotates logs on kernel `boot_id` change to `boot-YYYYMMDD-HHMMSS.log` or `boot-YYYYMMDD-HHMMSS-unclean.log` (keeping the last 5 boots) so logs from before an unexpected restart survive reboot. Uses `Device.input:waitEvent` with `CLOCK_BOOTTIME` throttling and `tickAfterNext` flushes instead of long-running `scheduleIn` timers, avoiding drift and sleep wakeups.
+
 ## [2-reader-header.lua](2-reader-header.lua)
 
 Fast, LuaJIT-friendly top status bar for KOReader (Kaleido 3 tuned). Automatically reserves top page margin space for reflowable books (EPUB, FB2, TXT, MOBI) and shifts the bookmark dogear below the header.

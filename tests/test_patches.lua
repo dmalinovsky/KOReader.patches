@@ -1632,7 +1632,224 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 13 patches", passed))
+    -- 14. 2-pb-syslogger.lua
+    do
+        local function readAllFile(path)
+            local f = io.open(path, "rb")
+            if not f then
+                return nil
+            end
+            local s = f:read("*a")
+            f:close()
+            return s
+        end
+
+        local function writeAllFile(path, content)
+            local f = assert(io.open(path, "wb"))
+            f:write(content)
+            f:close()
+        end
+
+        local function findUpValue(fn, target_name)
+            local i = 1
+            while true do
+                local name, val = debug.getupvalue(fn, i)
+                if not name then
+                    return nil, nil
+                end
+                if name == target_name then
+                    return val, i
+                end
+                i = i + 1
+            end
+        end
+
+        local function listBootLogs(dir)
+            local res = {}
+            local lfs = require("libs/libkoreader-lfs")
+            for name in lfs.dir(dir) do
+                if name:match("^boot%-.*%.log$") then
+                    table.insert(res, name)
+                end
+            end
+            table.sort(res)
+            return res
+        end
+
+        local function loadSysloggerWithStubs(data_dir, boot_id_val, get_klog, opts)
+            opts = opts or {}
+            opts.data_dir = data_dir
+            local state = mocks.reset(opts)
+            mocks.loadPatch("2-pb-syslogger.lua")
+            local Device = require("device")
+            local UIManager = require("ui/uimanager")
+            local powerd = Device:getPowerDevice()
+
+            local flushLog = findUpValue(powerd.beforeSuspend, "flushLog")
+            assert(flushLog, "expected flushLog upvalue on powerd.beforeSuspend")
+            local ensureInit = findUpValue(flushLog, "ensureInit")
+            assert(ensureInit, "expected ensureInit upvalue on flushLog")
+            local _, klog_idx = findUpValue(flushLog, "readKernelLog")
+            assert(klog_idx, "expected readKernelLog upvalue on flushLog")
+            local _, boot_idx = findUpValue(ensureInit, "readBootId")
+            assert(boot_idx, "expected readBootId upvalue on ensureInit")
+
+            debug.setupvalue(flushLog, klog_idx, get_klog)
+            debug.setupvalue(ensureInit, boot_idx, function() return boot_id_val end)
+            return state, Device, UIManager, powerd
+        end
+
+        local tmp_dir = mocks.makeTempDir()
+        local ok_all, err_all = pcall(function()
+            local log_dir = tmp_dir .. "/syslogs"
+            local current_log = log_dir .. "/current.log"
+
+            -- 14a. Startup flush creates current.log with boot_id, health summary, dmesg, and fsyncs
+            local klog_text = "<6>[    0.100000] boot start\n<6>[    1.200000] line one\n"
+            local state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-1", function() return klog_text end)
+            mocks.advanceTime(0.01)
+            local content = readAllFile(current_log)
+            check(content ~= nil, "startup flush creates syslogs/current.log")
+            check(content:match("^# boot_id=boot%-1\n") ~= nil, "current.log starts with boot_id header")
+            check(content:match("%[START%] up=.* mem_avail=.* rss=.* bat=88%%") ~= nil, "START health summary includes stats")
+            check(content:find("line one", 1, true) ~= nil, "START flush writes initial dmesg")
+            check(state.counts.fsync_file == 1 and state.counts.fsync_dir == 1,
+                "initial creation fsyncs both file and directory")
+
+            -- 14b. waitEvent + CLOCK_BOOTTIME throttling works with frozen CLOCK_MONOTONIC
+            klog_text = klog_text .. "<4>[   65.000000] line two\n"
+            state.boot_offset_us = 30 * 1000000
+            Device.input:waitEvent(0, 0)
+            check(#state.tasks == 0, "waitEvent does not flush before 60s CLOCK_BOOTTIME elapsed")
+
+            state.boot_offset_us = 61 * 1000000
+            Device.input:waitEvent(0, 0)
+            Device.input:waitEvent(0, 0)
+            check(#state.tasks == 1, "rapid waitEvent calls schedule only one deferred tickAfterNext flush")
+            mocks.advanceTime(0.01)
+            content = readAllFile(current_log)
+            local _, line_one_count = content:gsub("line one", "")
+            check(line_one_count == 1, "TICK flush deduplicates previously written dmesg lines")
+            check(content:match("%[TICK%]") ~= nil and content:find("line two", 1, true) ~= nil,
+                "TICK flush appends newly added dmesg lines")
+            check(#state.tasks == 0, "no persistent scheduleIn timer remains after TICK flush")
+
+            -- 14c. Ring-buffer wrap emits RING_WRAPPED marker
+            klog_text = "<3>[  200.000000] wrapped entry\n"
+            state.boot_offset_us = state.boot_offset_us + 61 * 1000000
+            Device.input:waitEvent(0, 0)
+            mocks.advanceTime(0.01)
+            content = readAllFile(current_log)
+            check(content:find("# [RING_WRAPPED]", 1, true) ~= nil and content:find("wrapped entry", 1, true) ~= nil,
+                "ring wrap writes RING_WRAPPED marker and new buffer")
+
+            -- 14d. Lifecycle: beforeSuspend cancels pending flush and writes SUSPEND; afterResume writes RESUME
+            state.boot_offset_us = state.boot_offset_us + 61 * 1000000
+            Device.input:waitEvent(0, 0)
+            check(#state.tasks == 1, "pending tickAfterNext task exists before suspend")
+            klog_text = klog_text .. "<6>[  260.000000] before sleep\n"
+            powerd:beforeSuspend()
+            check(#state.tasks == 0, "beforeSuspend cancels pending tickAfterNext wrapper and callback")
+            content = readAllFile(current_log)
+            check(content:match("%[SUSPEND%]") ~= nil and content:find("before sleep", 1, true) ~= nil,
+                "beforeSuspend flushes SUSPEND entry")
+
+            klog_text = klog_text .. "<6>[  300.000000] after wake\n"
+            powerd:afterResume()
+            content = readAllFile(current_log)
+            check(content:match("%[RESUME%]") ~= nil and content:find("after wake", 1, true) ~= nil,
+                "afterResume flushes RESUME entry")
+
+            -- 14e. Same-boot KOReader restart appends without duplicating existing lines
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-1", function()
+                return klog_text .. "<6>[  310.000000] after ko restart\n"
+            end)
+            mocks.advanceTime(0.01)
+            content = readAllFile(current_log)
+            local _, wake_count = content:gsub("after wake", "")
+            check(wake_count == 1 and content:find("after ko restart", 1, true) ~= nil,
+                "same-boot restart resumes tail anchor without duplicating lines")
+
+            -- 14f. Reboot without [EXIT] rotates to -unclean.log
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-2", function()
+                return "<6>[    0.100000] second boot\n"
+            end)
+            mocks.advanceTime(0.01)
+            local archives = listBootLogs(log_dir)
+            check(#archives == 1 and archives[1]:match("%-unclean%.log$") ~= nil,
+                "reboot without EXIT rotates previous log to -unclean.log")
+
+            -- 14g. Clean quit writes [EXIT] once; next boot rotates without -unclean
+            UIManager:quit()
+            UIManager:quit()
+            content = readAllFile(current_log)
+            local _, exit_count = content:gsub("%[EXIT%]", "")
+            check(exit_count == 1, "UIManager:quit flushes EXIT once even if called twice")
+
+            -- Backdate existing current.log timestamp so archive filename differs from unclean archive
+            writeAllFile(current_log, "# boot_id=boot-2\n# [2026-01-02 03:04:05] [EXIT] up=10s\n")
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-3", function()
+                return "<6>[    0.100000] third boot\n"
+            end)
+            mocks.advanceTime(0.01)
+            archives = listBootLogs(log_dir)
+            local found_clean = false
+            for _, name in ipairs(archives) do
+                if name == "boot-20260102-030405.log" then
+                    found_clean = true
+                end
+            end
+            check(found_clean, "reboot after EXIT rotates previous log to clean boot-<ts>.log")
+
+            -- 14h. Pruning keeps only last 5 boot archives
+            for idx = 1, 5 do
+                writeAllFile(
+                    log_dir .. string.format("/boot-2025010%d-000000.log", idx),
+                    "old archive " .. idx .. "\n"
+                )
+            end
+            writeAllFile(current_log, "# boot_id=boot-old\n# [2026-02-01 00:00:00] [EXIT] up=1s\n")
+            loadSysloggerWithStubs(tmp_dir, "boot-4", function() return "<6>[0.1] fourth\n" end)
+            mocks.advanceTime(0.01)
+            archives = listBootLogs(log_dir)
+            check(#archives == 5, "archive pruning keeps at most 5 previous boot logs, got " .. #archives)
+
+            -- 14i. Rolling size cap trims >512 KiB log to ~384 KiB preserving boot_id and TRIMMED marker
+            local big_line = "<6>[  500.000000] " .. string.rep("x", 100) .. "\n"
+            local big_buf = string.rep(big_line, 4600)
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-5", function() return big_buf end)
+            mocks.advanceTime(0.01)
+            local trimmed = readAllFile(current_log)
+            check(trimmed:match("^# boot_id=boot%-5\n# %[.-%] %[TRIMMED%]\n") ~= nil,
+                "trimmed log preserves boot_id header and adds TRIMMED marker")
+            check(#trimmed <= 400 * 1024 and #trimmed >= 350 * 1024,
+                "trimmed log stays near 384 KiB target, got " .. tostring(#trimmed))
+
+            -- 14j. Non-PocketBook device guard is a complete no-op
+            local non_pb_dir = tmp_dir .. "/nonpb"
+            local np_state = mocks.reset({ is_pocketbook = false, data_dir = non_pb_dir })
+            local np_dev = require("device")
+            local np_ui = require("ui/uimanager")
+            local np_powerd = np_dev:getPowerDevice()
+            local orig_wait = np_dev.input.waitEvent
+            local orig_bs = np_powerd.beforeSuspend
+            local orig_ar = np_powerd.afterResume
+            local orig_q = np_ui.quit
+            mocks.loadPatch("2-pb-syslogger.lua")
+            check(np_dev.input.waitEvent == orig_wait
+                and np_powerd.beforeSuspend == orig_bs
+                and np_powerd.afterResume == orig_ar
+                and np_ui.quit == orig_q
+                and #np_state.tasks == 0,
+                "non-PocketBook device leaves hooks untouched and schedules no task")
+        end)
+        mocks.removeDirRecursive(tmp_dir)
+        if not ok_all then
+            error(err_all, 0)
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 14 patches", passed))
 end
 
 return M

@@ -11,6 +11,7 @@ local EXPECTED_PATCHES = {
     "2-pb-notification-standby.lua",
     "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
+    "2-pb-syslogger.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
     "2-skip-repaints.lua",
@@ -90,6 +91,11 @@ function M.run()
         elseif name == "2-fm-unopened-filesize.lua" then
             check(package.loaded["listmenu"] == nil, name .. " must not eagerly require listmenu at load time")
             check(package.loaded["bookinfomanager"] == nil, name .. " must not eagerly require bookinfomanager at load time")
+        elseif name == "2-pb-syslogger.lua" then
+            check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
+            check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
+            check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
+            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         end
     end
 
@@ -122,6 +128,16 @@ function M.run()
     local notif_standby_src = readAll(mocks.REPO_ROOT .. "/2-pb-notification-standby.lua")
     check(notif_standby_src:find("(function(", 1, true) == nil,
         "2-pb-notification-standby.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
+
+    local syslogger_src = readAll(mocks.REPO_ROOT .. "/2-pb-syslogger.lua")
+    check(syslogger_src:find("(function(", 1, true) == nil,
+        "2-pb-syslogger.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
+    check(syslogger_src:match("scheduleIn") == nil,
+        "2-pb-syslogger.lua must use waitEvent + CLOCK_BOOTTIME + tickAfterNext instead of scheduleIn")
+    check(syslogger_src:match("os%.execute") == nil,
+        "2-pb-syslogger.lua must not call os.execute")
+    check(syslogger_src:match("ffi%.load") == nil,
+        "2-pb-syslogger.lua must not call ffi.load")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

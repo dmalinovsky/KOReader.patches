@@ -24,6 +24,7 @@ local PATCH_FILES = {
     "2-pb-notification-standby.lua",
     "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
+    "2-pb-syslogger.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
     "2-skip-repaints.lua",
@@ -74,7 +75,10 @@ function M.run(cycles)
 
     local t_start = os.clock()
 
+    local soak_tmp_dir = mocks.makeTempDir()
+    local ok_soak, err_soak = pcall(function()
     local state = mocks.reset({
+        data_dir = soak_tmp_dir,
         bpp = 3,
         w = 260,
         h = 260,
@@ -130,8 +134,8 @@ function M.run(cycles)
     local InfoMessage = require("ui/widget/infomessage")
     local menu_order = require("ui/elements/reader_menu_order")
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
-    state.files["./bin/fbc"] = "file"
-    state.files["./bin/fbc.yaml"] = "file"
+    state.files[soak_tmp_dir .. "/bin/fbc"] = "file"
+    state.files[soak_tmp_dir .. "/bin/fbc.yaml"] = "file"
 
     -- Let 2-skip-repaints pass its 15s startup deadline and unhook cleanly
     local wrapped_force_repaint = UIManager.forceRePaint
@@ -388,6 +392,12 @@ function M.run(cycles)
         Screen.panel_has_color = false
         Screen:refreshFullImp(0, 0, 260, 260, false)
 
+        if i % 5 == 0 then
+            state.boot_offset_us = state.boot_offset_us + 61000000
+            Device.input:waitEvent(0, 0)
+            mocks.advanceTime(0.01)
+        end
+
         if i % 10 == 0 then
             powerd:beforeSuspend()
             powerd:afterResume()
@@ -461,6 +471,11 @@ function M.run(cycles)
         "[PASS] test_soak: %d books (%d turns) | heap=%.2f->%.2f KiB (delta=%+.2f KiB) | retained=%d | live_widgets=%d | tasks=%d | %.3fs",
         cycles, total_turns, mid_kb, end_kb, steady_delta_kb, retained, net_text + net_pb, tasks_before_shutdown, elapsed_s
     ))
+    end)
+    mocks.removeDirRecursive(soak_tmp_dir)
+    if not ok_soak then
+        error(err_soak, 0)
+    end
 end
 
 if arg and arg[0] and arg[0]:match("test_soak%.lua$") ~= nil then

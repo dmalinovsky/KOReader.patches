@@ -3,8 +3,43 @@ local C = ffi.C
 
 pcall(ffi.cdef, "static const int EV_KEY = 1;")
 pcall(ffi.cdef, "void *malloc(size_t size); void free(void *ptr);")
+pcall(ffi.cdef, "char *mkdtemp(char *tmpl); int mkdir(const char *path, unsigned int mode); int rmdir(const char *path);")
 
 local M = {}
+
+local function shellQuote(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+function M.makeTempDir()
+    local buf = ffi.new("char[?]", 32, "/tmp/kor_patch_test_XXXXXX")
+    local res = C.mkdtemp(buf)
+    if res == nil then
+        error("mkdtemp failed: errno " .. tostring(ffi.errno()))
+    end
+    return ffi.string(res)
+end
+
+function M.removeDirRecursive(dir)
+    if not dir or dir == "" or dir == "/" then
+        return
+    end
+    local p = io.popen("ls -A -- " .. shellQuote(dir) .. " 2>/dev/null")
+    if p then
+        local entries = {}
+        for name in p:lines() do
+            table.insert(entries, name)
+        end
+        p:close()
+        for _, name in ipairs(entries) do
+            local full = dir .. "/" .. name
+            if not os.remove(full) then
+                M.removeDirRecursive(full)
+            end
+        end
+    end
+    C.rmdir(dir)
+end
 
 os.execute = function(cmd)
     if M.state then
@@ -264,6 +299,8 @@ function M.reset(opts)
             archiver_open = 0,
             archiver_close = 0,
             fm_refresh = 0,
+            fsync_file = 0,
+            fsync_dir = 0,
         },
         scale_factor = opts.scale_factor or 2,
     }
@@ -423,6 +460,14 @@ function M.reset(opts)
         return {
             sleep = function(sec)
                 table.insert(state.sleep_durations, sec)
+            end,
+            fsyncOpenedFile = function()
+                state.counts.fsync_file = state.counts.fsync_file + 1
+                return 0
+            end,
+            fsyncDirectory = function()
+                state.counts.fsync_dir = state.counts.fsync_dir + 1
+                return 0
             end,
             template = function(fmt, ...)
                 local args = { ... }
@@ -1139,6 +1184,24 @@ function M.reset(opts)
                     return mode
                 end
                 return { mode = mode }
+            end,
+            mkdir = function(path)
+                return C.mkdir(path, 493) == 0
+            end,
+            dir = function(path)
+                local entries = {}
+                local p = io.popen("ls -a -- " .. shellQuote(path) .. " 2>/dev/null")
+                if p then
+                    for name in p:lines() do
+                        table.insert(entries, name)
+                    end
+                    p:close()
+                end
+                local i = 0
+                return function()
+                    i = i + 1
+                    return entries[i]
+                end
             end,
         }
     end
