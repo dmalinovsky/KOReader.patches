@@ -33,11 +33,11 @@ This patch adds block-ratio HQ color threshold for PocketBook Color devices, so 
 
 ## [2-pb-frontlight-sync.lua](2-pb-frontlight-sync.lua)
 
-This patch handles frontlight toggle events via PocketBook hardware button, updating KOReader's status bar using PocketBook's InkView library.
+This patch handles frontlight toggle events via PocketBook hardware button, updating KOReader's status bar using PocketBook's InkView library. It checks hardware frontlight state on `Input:waitEvent` returns with a 2.0 s deadline cap (no idle `scheduleIn` loop, so hardware auto-standby stays enabled under PR #16604), plus a short post-wake burst.
 
 ## [2-pb-notification-standby.lua](2-pb-notification-standby.lua)
 
-Keeps PocketBook awake while timed `Notification` and `InfoMessage` popups count down to auto-hide, then releases standby on close so idle standby does not freeze their close timers when the Auto Standby plugin is disabled.
+Mirrors upstream KOReader PR #16604 by holding PocketBook hardware auto-standby whenever a scheduled task is due within 5 seconds, without altering `AllowStandby`/`PreventStandby` events. Keeps timed `Notification` and `InfoMessage` popups from freezing when the Auto Standby plugin is disabled, and automatically becomes a no-op on KOReader builds that already include PR #16604.
 
 ## [2-pb-open-drm-native.lua](2-pb-open-drm-native.lua)
 

@@ -101,6 +101,10 @@ function M.run()
 
     local sync_src = readAll(mocks.REPO_ROOT .. "/2-pb-frontlight-sync.lua")
     check(sync_src:match("POLL_INTERVAL_SEC%s*=%s*2%.0") ~= nil, "2-pb-frontlight-sync.lua must preserve POLL_INTERVAL_SEC = 2.0")
+    check(sync_src:find("(function(", 1, true) == nil,
+        "2-pb-frontlight-sync.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
+    check(sync_src:match("scheduleIn%(%s*POLL_INTERVAL_SEC") == nil,
+        "2-pb-frontlight-sync.lua must not schedule a permanent POLL_INTERVAL_SEC timer")
 
     local skip_src = readAll(mocks.REPO_ROOT .. "/2-skip-repaints.lua")
     check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
@@ -128,6 +132,10 @@ function M.run()
     local notif_standby_src = readAll(mocks.REPO_ROOT .. "/2-pb-notification-standby.lua")
     check(notif_standby_src:find("(function(", 1, true) == nil,
         "2-pb-notification-standby.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
+    check(notif_standby_src:match("STANDBY_TASK_WINDOW") ~= nil,
+        "2-pb-notification-standby.lua must define STANDBY_TASK_WINDOW")
+    check(notif_standby_src:match("_hw_standby_allowed") ~= nil,
+        "2-pb-notification-standby.lua must guard on UIManager._hw_standby_allowed")
 
     local syslogger_src = readAll(mocks.REPO_ROOT .. "/2-pb-syslogger.lua")
     check(syslogger_src:find("(function(", 1, true) == nil,

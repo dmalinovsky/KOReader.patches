@@ -46,6 +46,7 @@ local function clearMockLogs(state)
     state.fm_open_calls = {}
     state.reader_show_calls = {}
     state.sleep_durations = {}
+    state.hw_standby_calls = {}
 end
 
 local function gcAndMemKB()
@@ -265,13 +266,13 @@ function M.run(cycles)
 
         -- Frontlight poll + periodic autostandby wake burst + battery charging broadcast events
         state.inkview_state.fl_enabled = i % 2
-        mocks.advanceTime(2.0)
+        Device.input:waitEvent(state.now_us, nil)
         if i % 10 == 5 then
             state.wait_event_handler = function()
                 state.boot_offset_us = state.boot_offset_us + 5000000
                 return nil
             end
-            Device.input:waitEvent(0, 0)
+            Device.input:waitEvent(state.now_us, nil)
             state.wait_event_handler = nil
             mocks.advanceTime(2.0)
         end
@@ -359,24 +360,31 @@ function M.run(cycles)
         -- Exercise 2-pb-notification-standby.lua timed Notification & InfoMessage cycles
         local notif = Notification:new{ text = "Soak toast " .. i }
         UIManager:show(notif)
+        UIManager:_standbyTransition()
+        check(state.hw_standby_allowed == false, "soak expected hw standby held for Notification")
         if i % 2 == 0 then
             UIManager:close(notif)
         else
             mocks.advanceTime(2.0)
         end
+        UIManager:_standbyTransition()
+        check(state.hw_standby_allowed == true, "soak expected hw standby released after Notification")
         local timed_msg = (i % 4 == 0)
             and InfoMessage:new{ text = "Delayed " .. i, show_delay = 1, timeout = 2 }
             or InfoMessage:new{ text = "Info " .. i, timeout = 2 }
         UIManager:show(timed_msg)
+        UIManager:_standbyTransition()
+        check(state.hw_standby_allowed == false, "soak expected hw standby held for timed InfoMessage")
         if i % 4 == 0 then
             mocks.advanceTime(3.0)
         else
             UIManager:close(timed_msg)
         end
+        UIManager:_standbyTransition()
         weak_refs[notif] = true
         weak_refs[timed_msg] = true
-        check(state.standby_prevent_count == 0,
-            "soak expected standby_prevent_count == 0 after timed popups close")
+        check(state.standby_prevent_count == 0 and state.hw_standby_allowed == true,
+            "soak expected standby_prevent_count == 0 and hw_standby_allowed == true after timed popups close")
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)
@@ -449,8 +457,8 @@ function M.run(cycles)
     check(state.counts.archiver_open == state.counts.archiver_close,
         string.format("unbalanced archiver open/close calls: open=%d close=%d",
             state.counts.archiver_open, state.counts.archiver_close))
-    check(tasks_before_shutdown == 1,
-        string.format("expected 1 active poll timer before shutdown, got %d", tasks_before_shutdown))
+    check(tasks_before_shutdown == 0,
+        string.format("expected 0 active poll timers before shutdown, got %d", tasks_before_shutdown))
     check(state.standby_prevent_count == 0,
         string.format("expected 0 active standby holds before shutdown, got %d", state.standby_prevent_count))
     check(#menu_order.setting == 3,

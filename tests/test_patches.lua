@@ -75,41 +75,51 @@ function M.run()
         local powerd = Device:getPowerDevice()
         mocks.loadPatch("2-pb-frontlight-sync.lua")
 
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "frontlight-sync must keep 2.0s poll interval")
+        check(#state.tasks == 0, "frontlight-sync must not schedule an idle poll timer")
         check(powerd.is_fl_on == true, "initial is_fl_on synced")
 
-        -- Hardware frontlight toggle off -> detected on next 2.0s poll without re-entering wrapper
+        -- waitEvent caps nil or >2.0s deadlines to now + 2.0s while preserving shorter deadlines
+        Device.input:waitEvent(1000000, nil)
+        check(state.last_wait_deadline == 3000000, "waitEvent caps nil deadline to now + 2.0s")
+        Device.input:waitEvent(1000000, 61000000)
+        check(state.last_wait_deadline == 3000000, "waitEvent caps >2.0s deadline to now + 2.0s")
+        Device.input:waitEvent(1000000, 1500000)
+        check(state.last_wait_deadline == 1500000, "waitEvent preserves shorter deadline")
+
+        -- Hardware frontlight toggle off -> detected on waitEvent return without re-entering wrapper
         state.inkview_state.fl_enabled = 0
-        mocks.advanceTime(2.0)
-        check(state.counts.state_changed == 1, "poll detects frontlight off and calls orig_stateChanged once")
+        Device.input:waitEvent(state.now_us, nil)
+        check(state.counts.state_changed == 1, "waitEvent detects frontlight off and calls orig_stateChanged once")
         check(powerd.is_fl_on == false, "powerd.is_fl_on updated to false")
+        check(#state.tasks == 0, "frontlight off detection leaves 0 idle tasks")
 
         -- Hardware frontlight toggle on
         state.inkview_state.fl_enabled = 1
-        mocks.advanceTime(2.0)
-        check(state.counts.state_changed == 2, "poll detects frontlight on")
+        Device.input:waitEvent(state.now_us, nil)
+        check(state.counts.state_changed == 2, "waitEvent detects frontlight on")
 
         -- Intensity/warmth changes alone should not trigger frontlight-sync broadcasts
         state.inkview_state.fl_state = 85
         state.inkview_state.fl_color = 60
-        mocks.advanceTime(2.0)
-        check(state.counts.state_changed == 2, "poll ignores intensity/warmth changes when on/off unchanged")
+        Device.input:waitEvent(state.now_us, nil)
+        check(state.counts.state_changed == 2, "waitEvent ignores intensity/warmth changes when on/off unchanged")
 
         -- Inactive / keylocked skips polling
         state.inkview_state.task_active = 0
         state.inkview_state.fl_enabled = 0
-        mocks.advanceTime(2.0)
+        Device.input:waitEvent(state.now_us, nil)
         check(state.counts.state_changed == 2, "poll skipped while task inactive")
         state.inkview_state.task_active = 1
         state.inkview_state.keylock = 1
-        mocks.advanceTime(2.0)
+        Device.input:waitEvent(state.now_us, nil)
         check(state.counts.state_changed == 2, "poll skipped while keylocked")
 
-        -- Suspend stops polling; Resume syncs BEFORE broadcasting Resume
+        -- Suspend stops deadline capping and polling; Resume syncs BEFORE broadcasting Resume
         state.inkview_state.keylock = 0
         powerd:beforeSuspend()
-        check(#state.tasks == 0, "beforeSuspend unschedules pollFrontlight")
-        mocks.advanceTime(10.0)
+        check(#state.tasks == 0, "beforeSuspend leaves 0 scheduled tasks")
+        Device.input:waitEvent(1000000, nil)
+        check(state.last_wait_deadline == nil, "beforeSuspend skips waitEvent deadline cap while suspended")
         check(state.counts.state_changed == 2, "no poll fires while suspended")
 
         local resume_saw_on = nil
@@ -121,9 +131,9 @@ function M.run()
         state.inkview_state.fl_enabled = 1
         powerd:afterResume()
         check(resume_saw_on == true, "afterResume syncs frontlight state before broadcasting Resume")
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "afterResume re-arms 2.0s poll")
+        check(#state.tasks == 0, "afterResume does not arm an idle poll timer")
         local before_poll_sc = state.counts.state_changed
-        mocks.advanceTime(2.0)
+        Device.input:waitEvent(state.now_us, nil)
         check(state.counts.state_changed == before_poll_sc, "no duplicate stateChanged after resume resync")
 
         local function simulateAutostandbyWake(sec, ret_events, on_wake)
@@ -134,7 +144,7 @@ function M.run()
                 end
                 return ret_events
             end
-            local evs = Device.input:waitEvent(0, 0)
+            local evs = Device.input:waitEvent(state.now_us, nil)
             state.wait_event_handler = nil
             return evs
         end
@@ -147,7 +157,7 @@ function M.run()
         check(state.counts.state_changed == sc + 1, "autostandby wake detects immediate frontlight off toggle")
         check(powerd.is_fl_on == false, "autostandby wake updates powerd.is_fl_on")
         check(state.standby_prevent_count == 0, "immediate wake detection does not hold standby")
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "immediate wake detection schedules normal 2.0s poll")
+        check(#state.tasks == 0, "immediate wake detection leaves 0 idle tasks")
 
         -- 2. Delayed long-press toggle caught by wake burst
         sc = state.counts.state_changed
@@ -163,7 +173,7 @@ function M.run()
         check(state.counts.state_changed == sc + 1, "delayed toggle detected at 1.0s burst tick")
         check(powerd.is_fl_on == true, "delayed toggle updates powerd.is_fl_on")
         check(state.standby_prevent_count == 0, "delayed detection releases standby early")
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "delayed detection restores 2.0s poll")
+        check(#state.tasks == 0, "delayed detection leaves 0 idle tasks")
 
         -- 3. False wake (no toggle) expires cleanly after 4 burst checks
         sc = state.counts.state_changed
@@ -172,15 +182,15 @@ function M.run()
         mocks.advanceTime(2.0)
         check(state.counts.state_changed == sc, "false wake does not emit spurious stateChanged")
         check(state.standby_prevent_count == 0, "false wake releases standby after burst expires")
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "false wake restores 2.0s poll")
+        check(#state.tasks == 0, "false wake leaves 0 idle tasks")
 
         -- 4. Input-event wake does not hold standby
         sc = state.counts.state_changed
         local evs = simulateAutostandbyWake(10.0, { "Tap" })
         check(evs and evs[1] == "Tap", "waitEvent preserves returned input events")
         check(state.standby_prevent_count == 0, "input-event wake does not hold standby")
-        check(state.counts.state_changed == sc and #state.tasks == 1 and state.tasks[1].sec == 2.0,
-            "input-event wake leaves 2.0s schedule untouched")
+        check(state.counts.state_changed == sc and #state.tasks == 0,
+            "input-event wake leaves 0 idle tasks")
 
         -- 5. beforeSuspend mid-burst releases standby and ignores suspended wakes until afterResume
         simulateAutostandbyWake(10.0, nil)
@@ -192,8 +202,8 @@ function M.run()
         check(state.standby_prevent_count == 0 and #state.tasks == 0,
             "eventless waitEvent while suspended does not start wake burst")
         powerd:afterResume()
-        check(state.standby_prevent_count == 0 and #state.tasks == 1 and state.tasks[1].sec == 2.0,
-            "afterResume restores 2.0s poll cleanly")
+        check(state.standby_prevent_count == 0 and #state.tasks == 0,
+            "afterResume leaves 0 idle tasks cleanly")
 
         -- 6. KOReader powerd:stateChanged() mid-burst releases standby cleanly
         simulateAutostandbyWake(10.0, nil)
@@ -201,7 +211,7 @@ function M.run()
         state.inkview_state.fl_enabled = 0
         powerd:stateChanged()
         check(state.standby_prevent_count == 0, "powerd:stateChanged mid-burst releases standby")
-        check(#state.tasks == 1 and state.tasks[1].sec == 2.0, "powerd:stateChanged mid-burst restores 2.0s poll")
+        check(#state.tasks == 0, "powerd:stateChanged mid-burst leaves 0 idle tasks")
     end
 
     -- 2. 2-pb-color-ratio-refresh.lua
@@ -402,9 +412,10 @@ function M.run()
         check(state.counts.pb_paint == pb_before_rec + 1, "recursive paintTo paints header only once")
 
         -- Cross-patch test: hardware frontlight toggle via 2-pb-frontlight-sync triggers narrow dirty repaint
+        local Device = require("device")
         state.dirty_calls = {}
         state.inkview_state.fl_enabled = 0
-        mocks.advanceTime(2.0)
+        Device.input:waitEvent(state.now_us, nil)
         check(#state.dirty_calls == 1 and state.dirty_calls[1].region ~= nil,
             "frontlight-sync triggers narrow header-strip setDirty in 2-reader-header")
         check(state.dirty_calls[1].region.h == expected_h, "dirty region height matches header last_h")
@@ -1512,123 +1523,169 @@ function M.run()
             return state, UIManager, Notification, InfoMessage
         end
 
-        -- 13a. Notification default 2s timeout prevents standby and releases on expiry
-        do
-            local state, UIManager, Notification = setupPatch()
-            local n = Notification:new{ text = "Brightness 50%" }
-            UIManager:show(n)
-            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 1 and #state.tasks == 1,
-                "Notification prevents standby while 2s timer runs")
-
-            mocks.advanceTime(1.9)
-            check(state.standby_prevent_count == 1, "standby remains prevented before timeout expires")
-
-            mocks.advanceTime(0.2)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
-                "Notification releases standby when 2s timer fires")
+        local function attachStandbyListener(state)
+            local events = {}
+            table.insert(state.listeners, {
+                onAllowStandby = function() table.insert(events, "AllowStandby") end,
+                onPreventStandby = function() table.insert(events, "PreventStandby") end,
+            })
+            return events
         end
 
-        -- 13b. Early dismissal releases standby immediately; duplicate close does not underflow
+        -- 13a. Notification default 2s timeout holds hardware auto-standby without PreventStandby/AllowStandby events
+        do
+            local state, UIManager, Notification = setupPatch()
+            local evs = attachStandbyListener(state)
+            local n = Notification:new{ text = "Brightness 50%" }
+            UIManager:show(n)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false and #state.hw_standby_calls == 1,
+                "Notification holds hardware auto-standby while 2s timer runs")
+            check(state.standby_prevent_count == 0 and #evs == 0,
+                "short task does not increment preventStandby or emit standby events")
+
+            mocks.advanceTime(1.9)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false and #state.hw_standby_calls == 1,
+                "hardware auto-standby stays held before timeout expires without redundant calls")
+
+            mocks.advanceTime(0.2)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #state.hw_standby_calls == 2 and #state.tasks == 0,
+                "Notification releases hardware auto-standby when 2s timer fires")
+            check(#evs == 0, "short task expiry does not emit AllowStandby/PreventStandby events")
+        end
+
+        -- 13b. Early dismissal releases hardware auto-standby on next _standbyTransition
         do
             local state, UIManager, Notification = setupPatch()
             local n = Notification:new{ text = "Font size 22" }
             UIManager:show(n)
-            UIManager:close(n)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1 and #state.tasks == 0,
-                "early close unschedules timer and releases standby immediately")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false, "Notification holds hardware auto-standby")
 
             UIManager:close(n)
-            mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
-                "duplicate close and elapsed time do not double-release standby")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #state.tasks == 0,
+                "early close unschedules timer and releases hardware auto-standby")
+
+            UIManager:close(n)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #state.hw_standby_calls == 2,
+                "duplicate close does not emit extra setAutoStandby calls")
         end
 
-        -- 13c. Stacked Notifications refcount standby until the last one closes
-        do
-            local state, UIManager, Notification = setupPatch()
-            local n1 = Notification:new{ text = "First", timeout = 2 }
-            local n2 = Notification:new{ text = "Second", timeout = 4 }
-            UIManager:show(n1)
-            UIManager:show(n2)
-            check(state.standby_prevent_count == 2, "stacked Notifications hold standby twice")
-
-            mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 1, "closing first Notification keeps standby held for second")
-
-            mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0, "closing last Notification releases standby")
-        end
-
-        -- 13d. Untimed Notification and InfoMessage (including show_delay without timeout) do not hold standby
+        -- 13c. InfoMessage (plain 3s and show_delay 1s + timeout 2s) and untimed popups
         do
             local state, UIManager, Notification, InfoMessage = setupPatch()
-            local n = Notification:new{ text = "Persistent", timeout = false }
-            local m1 = InfoMessage:new{ text = "Modal dialog" }
-            local m2 = InfoMessage:new{ text = "Delayed modal", show_delay = 1 }
-            UIManager:show(n)
-            UIManager:show(m1)
-            UIManager:show(m2)
-            mocks.advanceTime(1.5)
-            check(state.standby_prevent_count == 0 and state.counts.prevent_standby == 0,
-                "untimed Notification and InfoMessage never call preventStandby")
-            UIManager:close(n)
-            UIManager:close(m1)
-            UIManager:close(m2)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 0,
-                "closing untimed widgets never calls allowStandby")
-        end
-
-        -- 13e. Timed InfoMessage: plain, show_delay + timeout, and Trapper-style re-show
-        do
-            local state, UIManager, _, InfoMessage = setupPatch()
+            local evs = attachStandbyListener(state)
             local m = InfoMessage:new{ text = "Saved", timeout = 3 }
             UIManager:show(m)
-            check(state.standby_prevent_count == 1, "plain timed InfoMessage holds standby")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false and state.standby_prevent_count == 0,
+                "plain timed InfoMessage holds hardware auto-standby")
             mocks.advanceTime(3.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 1,
-                "plain timed InfoMessage releases standby on expiry")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true,
+                "plain timed InfoMessage releases hardware auto-standby on expiry")
 
             local delayed = InfoMessage:new{ text = "Delayed toast", show_delay = 1, timeout = 2 }
             UIManager:show(delayed)
-            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 2,
-                "delayed timed InfoMessage holds standby once on initial show")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false,
+                "delayed timed InfoMessage holds hardware auto-standby during show_delay")
             mocks.advanceTime(1.0)
-            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 2,
-                "second onShow after show_delay does not double-prevent standby")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false,
+                "delayed timed InfoMessage keeps hardware auto-standby held during display timeout")
             mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 2,
-                "delayed timed InfoMessage releases standby once on expiry")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #evs == 0,
+                "delayed timed InfoMessage releases hardware auto-standby cleanly with no events")
 
-            local reusable = InfoMessage:new{
-                text = "Reusable",
-                timeout = 2,
-                is_infomessage = true,
-                dismiss_callback = function() end,
-            }
-            UIManager:show(reusable)
-            UIManager:close(reusable)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 3,
-                "reusable InfoMessage releases standby on first close")
-            UIManager:show(reusable)
-            check(state.standby_prevent_count == 1 and state.counts.prevent_standby == 4,
-                "re-showing reusable InfoMessage acquires standby again")
-            mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and state.counts.allow_standby == 4,
-                "re-shown reusable InfoMessage releases standby on expiry")
+            local persist_n = Notification:new{ text = "Persistent", timeout = false }
+            local modal = InfoMessage:new{ text = "Modal dialog" }
+            UIManager:show(persist_n)
+            UIManager:show(modal)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true,
+                "untimed Notification and InfoMessage allow hardware auto-standby")
+            UIManager:close(persist_n)
+            UIManager:close(modal)
         end
 
-        -- 13f. Non-PocketBook device guard is a no-op
+        -- 13d. 5.0s task-window boundary: <= 5.0s holds, > 5.0s allows
         do
-            local state, UIManager, Notification, InfoMessage = setupPatch({ is_pocketbook = false })
-            local n = Notification:new{ text = "Non-PB" }
-            local m = InfoMessage:new{ text = "Non-PB", timeout = 2 }
-            UIManager:show(n)
-            UIManager:show(m)
-            check(state.standby_prevent_count == 0 and state.counts.prevent_standby == 0,
-                "non-PocketBook device leaves Notification and InfoMessage unpatched")
+            local state, UIManager = setupPatch()
+            local dummy = function() end
+
+            UIManager:scheduleIn(5.0, dummy)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false, "task due at exactly 5.0s holds hardware auto-standby")
+
+            UIManager:unschedule(dummy)
+            UIManager:scheduleIn(5.1, dummy)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true, "task due at 5.1s allows hardware auto-standby")
+
+            UIManager:unschedule(dummy)
+            UIManager:scheduleIn(30.0, dummy)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true, "task due at 30.0s allows hardware auto-standby")
+            UIManager:unschedule(dummy)
+        end
+
+        -- 13e. preventStandby -> allowStandby while a 2s task is pending emits AllowStandby but keeps hw standby off
+        do
+            local state, UIManager = setupPatch()
+            local evs = attachStandbyListener(state)
+            local dummy = function() end
+
+            UIManager:preventStandby()
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == false and #evs == 1 and evs[1] == "PreventStandby",
+                "preventStandby disables hardware standby and emits PreventStandby")
+
+            UIManager:scheduleIn(2.0, dummy)
+            UIManager:allowStandby()
+            UIManager:_standbyTransition()
+            check(#evs == 2 and evs[2] == "AllowStandby",
+                "allowStandby still emits AllowStandby event while a short task is pending")
+            check(state.hw_standby_allowed == false,
+                "hardware auto-standby remains off while the 2s task is still pending")
+
             mocks.advanceTime(2.0)
-            check(state.standby_prevent_count == 0 and #state.tasks == 0,
-                "non-PocketBook popups still expire cleanly without standby calls")
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true,
+                "hardware auto-standby re-enables once the short task finishes")
+        end
+
+        -- 13f. Auto-skips when upstream KOReader already defines UIManager._hw_standby_allowed (PR #16604)
+        do
+            local state = mocks.reset({ upstream_hw_standby = true })
+            local UIManager = require("ui/uimanager")
+            local orig_fn = UIManager._standbyTransition
+            mocks.loadPatch("2-pb-notification-standby.lua")
+            check(UIManager._standbyTransition == orig_fn,
+                "patch leaves UIManager._standbyTransition unwrapped when upstream defines _hw_standby_allowed")
+            UIManager:scheduleIn(2.0, function() end)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #state.hw_standby_calls == 0,
+                "unwrapped upstream _standbyTransition is not overridden by patch")
+        end
+
+        -- 13g. Non-PocketBook device guard is a no-op
+        do
+            local state = mocks.reset({ is_pocketbook = false })
+            local UIManager = require("ui/uimanager")
+            local orig_fn = UIManager._standbyTransition
+            mocks.loadPatch("2-pb-notification-standby.lua")
+            check(UIManager._standbyTransition == orig_fn,
+                "non-PocketBook device leaves UIManager._standbyTransition unpatched")
+            UIManager:scheduleIn(2.0, function() end)
+            UIManager:_standbyTransition()
+            check(state.hw_standby_allowed == true and #state.hw_standby_calls == 0,
+                "non-PocketBook device does not alter hardware auto-standby")
         end
     end
 

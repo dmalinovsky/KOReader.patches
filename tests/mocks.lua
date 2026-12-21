@@ -265,6 +265,9 @@ function M.reset(opts)
         net_connect_ret = opts.net_connect_ret or 0,
         wifi_disable_calls = 0,
         standby_prevent_count = 0,
+        hw_standby_allowed = true,
+        hw_standby_calls = {},
+        last_wait_deadline = nil,
         wait_event_handler = nil,
         exec_calls = {},
         exec_handler = nil,
@@ -630,7 +633,13 @@ function M.reset(opts)
         }
     end
 
-    local UIManager = {}
+    local UIManager = {
+        _prevent_standby_count = 0,
+        _prev_prevent_standby_count = 0,
+    }
+    if opts.upstream_hw_standby ~= nil then
+        UIManager._hw_standby_allowed = opts.upstream_hw_standby
+    end
     function UIManager:scheduleIn(sec, fn, ...)
         table.insert(state.tasks, {
             when_us = state.now_us + math.floor(sec * 1000000 + 0.5),
@@ -645,6 +654,12 @@ function M.reset(opts)
             if state.tasks[i].fn == fn then
                 table.remove(state.tasks, i)
             end
+        end
+    end
+    function UIManager:getNextTaskTime()
+        local next_task = state.tasks[1]
+        if next_task then
+            return next_task.when_us - state.now_us
         end
     end
     function UIManager:nextTick(fn, ...)
@@ -709,12 +724,25 @@ function M.reset(opts)
     end
     function UIManager:preventStandby()
         state.standby_prevent_count = state.standby_prevent_count + 1
+        self._prevent_standby_count = state.standby_prevent_count
         state.counts.prevent_standby = state.counts.prevent_standby + 1
     end
     function UIManager:allowStandby()
         assert(state.standby_prevent_count > 0, "allowStandby called with standby_prevent_count == 0")
         state.standby_prevent_count = state.standby_prevent_count - 1
+        self._prevent_standby_count = state.standby_prevent_count
         state.counts.allow_standby = state.counts.allow_standby + 1
+    end
+    function UIManager:_standbyTransition()
+        local dev = require("device")
+        if self._prevent_standby_count == 0 and self._prev_prevent_standby_count > 0 then
+            dev:setAutoStandby(true)
+            self:broadcastEvent({ name = "AllowStandby", args = {} })
+        elseif self._prevent_standby_count > 0 and self._prev_prevent_standby_count == 0 then
+            dev:setAutoStandby(false)
+            self:broadcastEvent({ name = "PreventStandby", args = {} })
+        end
+        self._prev_prevent_standby_count = self._prevent_standby_count
     end
     package.preload["ui/uimanager"] = function() return UIManager end
 
@@ -838,6 +866,7 @@ function M.reset(opts)
         end
     end
     function input_obj:waitEvent(now, deadline)
+        state.last_wait_deadline = deadline
         if state.wait_event_handler then
             return state.wait_event_handler(self, now, deadline)
         end
@@ -856,6 +885,10 @@ function M.reset(opts)
         isKobo = function() return false end,
         canOpenLink = function() return opts.can_open_link ~= false end,
         openLink = function(_, url) table.insert(state.opened_links, url) end,
+        setAutoStandby = function(_, allowed)
+            state.hw_standby_allowed = allowed
+            table.insert(state.hw_standby_calls, allowed)
+        end,
         getPowerDevice = function() return powerd end,
     }
     package.preload["device"] = function() return Device end

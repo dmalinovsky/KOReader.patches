@@ -11,12 +11,13 @@ local logger = require("logger")
 local powerd = Device:getPowerDevice()
 
 local POLL_INTERVAL_SEC = 2.0
+local POLL_INTERVAL = time.s(POLL_INTERVAL_SEC)
 local WAKE_POLL_INTERVAL_SEC = 0.5
 local WAKE_BURST_CHECKS = 4
 local SUSPEND_GAP = time.ms(200)
 
 local last_on
-local pollFrontlight
+local pollBurst
 local burst_remaining = 0
 local standby_held = false
 local suspended = false
@@ -37,10 +38,20 @@ local function releaseStandby()
     end
 end
 
-local function stopPolling()
+local function stopBurst()
     burst_remaining = 0
     releaseStandby()
-    UIManager:unschedule(pollFrontlight)
+    UIManager:unschedule(pollBurst)
+end
+
+local function startBurst()
+    UIManager:unschedule(pollBurst)
+    burst_remaining = WAKE_BURST_CHECKS
+    if not standby_held then
+        standby_held = true
+        UIManager:preventStandby()
+    end
+    UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollBurst)
 end
 
 local orig_stateChanged = powerd.stateChanged
@@ -60,25 +71,23 @@ local function checkFrontlight()
     return false
 end
 
-pollFrontlight = function()
+pollBurst = function()
     local changed = checkFrontlight()
     if burst_remaining > 0 then
         burst_remaining = changed and 0 or (burst_remaining - 1)
         if burst_remaining > 0 then
-            UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollFrontlight)
+            UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollBurst)
             return
         end
-        releaseStandby()
     end
-    UIManager:scheduleIn(POLL_INTERVAL_SEC, pollFrontlight)
+    releaseStandby()
 end
 
 -- Keep last_on in sync when KOReader toggles the frontlight itself.
 function powerd:stateChanged(...)
     syncCachedState()
     if burst_remaining > 0 then
-        stopPolling()
-        UIManager:scheduleIn(POLL_INTERVAL_SEC, pollFrontlight)
+        stopBurst()
     end
     return orig_stateChanged(self, ...)
 end
@@ -86,41 +95,38 @@ end
 local orig_beforeSuspend = powerd.beforeSuspend
 function powerd:beforeSuspend(...)
     suspended = true
-    stopPolling()
+    stopBurst()
     return orig_beforeSuspend(self, ...)
 end
 
 local orig_afterResume = powerd.afterResume
 function powerd:afterResume(...)
     suspended = false
-    stopPolling()
+    stopBurst()
     -- Sync before Resume is broadcast so listeners (footer/header) see up-to-date frontlight state.
     syncCachedState()
-    local res = orig_afterResume(self, ...)
-    UIManager:scheduleIn(POLL_INTERVAL_SEC, pollFrontlight)
-    return res
+    return orig_afterResume(self, ...)
 end
 
 local input = Device.input
 local orig_waitEvent = input.waitEvent
 function input:waitEvent(now, deadline)
+    if not suspended then
+        local cap = (now or time.now()) + POLL_INTERVAL
+        if not deadline or deadline > cap then
+            deadline = cap
+        end
+    end
     local boot_before = time.boottime_or_realtime()
     local mono_before = time.now()
     local events = orig_waitEvent(self, now, deadline)
-    if not suspended and (not events or not events[1]) then
-        local slept = (time.boottime_or_realtime() - boot_before) - (time.now() - mono_before)
-        if slept >= SUSPEND_GAP and isActiveAndUnlocked() then
-            if checkFrontlight() then
-                stopPolling()
-                UIManager:scheduleIn(POLL_INTERVAL_SEC, pollFrontlight)
-            else
-                UIManager:unschedule(pollFrontlight)
-                burst_remaining = WAKE_BURST_CHECKS
-                if not standby_held then
-                    standby_held = true
-                    UIManager:preventStandby()
-                end
-                UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollFrontlight)
+    if not suspended then
+        if checkFrontlight() then
+            stopBurst()
+        elseif not events or not events[1] then
+            local slept = (time.boottime_or_realtime() - boot_before) - (time.now() - mono_before)
+            if slept >= SUSPEND_GAP and isActiveAndUnlocked() then
+                startBurst()
             end
         end
     end
@@ -128,4 +134,3 @@ function input:waitEvent(now, deadline)
 end
 
 syncCachedState()
-UIManager:scheduleIn(POLL_INTERVAL_SEC, pollFrontlight)
