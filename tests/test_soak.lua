@@ -21,7 +21,6 @@ local PATCH_FILES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
-    "2-pb-notification-standby.lua",
     "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-pb-syslogger.lua",
@@ -46,7 +45,6 @@ local function clearMockLogs(state)
     state.fm_open_calls = {}
     state.reader_show_calls = {}
     state.sleep_durations = {}
-    state.hw_standby_calls = {}
 end
 
 local function gcAndMemKB()
@@ -131,8 +129,6 @@ function M.run(cycles)
     local CreDocument = require("document/credocument")
     local ReaderDogear = require("apps/reader/modules/readerdogear")
     local ListMenu = require("listmenu")
-    local Notification = require("ui/widget/notification")
-    local InfoMessage = require("ui/widget/infomessage")
     local menu_order = require("ui/elements/reader_menu_order")
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
     state.files[soak_tmp_dir .. "/bin/fbc"] = "file"
@@ -356,35 +352,6 @@ function M.run(cycles)
         lm_opened:free()
         weak_refs[lm_unopened] = true
         weak_refs[lm_opened] = true
-
-        -- Exercise 2-pb-notification-standby.lua timed Notification & InfoMessage cycles
-        local notif = Notification:new{ text = "Soak toast " .. i }
-        UIManager:show(notif)
-        UIManager:_standbyTransition()
-        check(state.hw_standby_allowed == false, "soak expected hw standby held for Notification")
-        if i % 2 == 0 then
-            UIManager:close(notif)
-        else
-            mocks.advanceTime(2.0)
-        end
-        UIManager:_standbyTransition()
-        check(state.hw_standby_allowed == true, "soak expected hw standby released after Notification")
-        local timed_msg = (i % 4 == 0)
-            and InfoMessage:new{ text = "Delayed " .. i, show_delay = 1, timeout = 2 }
-            or InfoMessage:new{ text = "Info " .. i, timeout = 2 }
-        UIManager:show(timed_msg)
-        UIManager:_standbyTransition()
-        check(state.hw_standby_allowed == false, "soak expected hw standby held for timed InfoMessage")
-        if i % 4 == 0 then
-            mocks.advanceTime(3.0)
-        else
-            UIManager:close(timed_msg)
-        end
-        UIManager:_standbyTransition()
-        weak_refs[notif] = true
-        weak_refs[timed_msg] = true
-        check(state.standby_prevent_count == 0 and state.hw_standby_allowed == true,
-            "soak expected standby_prevent_count == 0 and hw_standby_allowed == true after timed popups close")
 
         -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)

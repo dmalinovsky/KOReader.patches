@@ -8,7 +8,6 @@ local EXPECTED_PATCHES = {
     "2-open-url.lua",
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
-    "2-pb-notification-standby.lua",
     "2-pb-open-drm-native.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-pb-syslogger.lua",
@@ -20,6 +19,7 @@ local EXPECTED_PATCHES = {
 local REMOVED_PATCHES = {
     "2-pb-frontlight-sysfs.lua",
     "2-pb-keep-boot-page.lua",
+    "2-pb-notification-standby.lua",
     "2-save-cre-cache-on-open.lua",
 }
 
@@ -128,14 +128,6 @@ function M.run()
     local fm_size_src = readAll(mocks.REPO_ROOT .. "/2-fm-unopened-filesize.lua")
     check(fm_size_src:find("(function(", 1, true) == nil,
         "2-fm-unopened-filesize.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
-
-    local notif_standby_src = readAll(mocks.REPO_ROOT .. "/2-pb-notification-standby.lua")
-    check(notif_standby_src:find("(function(", 1, true) == nil,
-        "2-pb-notification-standby.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
-    check(notif_standby_src:match("STANDBY_TASK_WINDOW") ~= nil,
-        "2-pb-notification-standby.lua must define STANDBY_TASK_WINDOW")
-    check(notif_standby_src:match("_hw_standby_allowed") ~= nil,
-        "2-pb-notification-standby.lua must guard on UIManager._hw_standby_allowed")
 
     local syslogger_src = readAll(mocks.REPO_ROOT .. "/2-pb-syslogger.lua")
     check(syslogger_src:find("(function(", 1, true) == nil,
