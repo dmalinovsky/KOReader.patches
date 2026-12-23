@@ -3,7 +3,7 @@ The patches I've created for [KOReader](https://koreader.rocks/).
 
 ## [2-auto-save-font-size.lua](2-auto-save-font-size.lua)
 
-This patch saves font size as default after its change. If you're wearing glasses during the day, but not in bed, this is useful to have the chosen font size applied to the next opened books.
+Keeps the CREngine font size global across all reflowable books (EPUB, FB2, MOBI, DOCX, HTML, TXT), similar to PBReader. Any font size change updates KOReader's `copt_font_size` setting, and opening any book (new or previously opened) applies that saved font size before rendering.
 
 ## [2-disable-sticky-keys.lua](2-disable-sticky-keys.lua)
 

@@ -679,6 +679,11 @@ function M.run()
         local ReaderFont = require("apps/reader/modules/readerfont")
         mocks.loadPatch("2-auto-save-font-size.lua")
 
+        local book1 = { configurable = { font_size = 18 } }
+        ReaderFont.onReadSettings(book1, {})
+        check(book1.configurable.font_size == 18 and book1._applied_font_size == 18,
+            "keeps book font size when no global copt_font_size is saved")
+
         local rf = { configurable = { font_size = 20 } }
         ReaderFont.onSetFontSize(rf, 24)
         check(G_reader_settings:readSetting("copt_font_size") == 24 and state.counts.save_setting == 1,
@@ -687,6 +692,15 @@ function M.run()
         check(state.counts.save_setting == 1, "skips redundant saveSetting when font size unchanged")
         ReaderFont.onSetFontSize({ configurable = nil }, 24)
         check(G_reader_settings:readSetting("copt_font_size") == 24, "nil configurable handled safely")
+
+        local book2 = { configurable = { font_size = 18 } }
+        ReaderFont.onReadSettings(book2, {})
+        check(book2.configurable.font_size == 24 and book2._applied_font_size == 24,
+            "overrides book font size with global copt_font_size before original onReadSettings")
+
+        local nil_book = { configurable = nil }
+        ReaderFont.onReadSettings(nil_book, {})
+        check(nil_book._applied_font_size == nil, "onReadSettings handles nil configurable safely")
     end
 
     -- 7. 2-reload-book-on-hyphen-change.lua

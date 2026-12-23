@@ -241,7 +241,8 @@ function M.run(cycles)
             view:paintTo(nil, 0, 0)
         end
 
-        -- Auto-save font size
+        -- Global font size load and auto-save
+        ReaderFont.onReadSettings(rf, {})
         ReaderFont.onSetFontSize(rf, 20 + (i % 5))
 
         -- Sticky-keys filter: normal press -> rapid duplicate + repeat + release -> touch bypass

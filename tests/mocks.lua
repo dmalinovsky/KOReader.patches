@@ -1181,6 +1181,9 @@ function M.reset(opts)
     end
 
     local ReaderFont = {}
+    function ReaderFont:onReadSettings()
+        self._applied_font_size = self.configurable and self.configurable.font_size
+    end
     function ReaderFont:onSetFontSize(size)
         if self.configurable then
             self.configurable.font_size = size
