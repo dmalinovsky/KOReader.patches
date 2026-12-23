@@ -48,6 +48,7 @@ local function powerOffWifi(was_connected)
     if keepWifiAlive then
         UIManager:unschedule(keepWifiAlive)
     end
+    os.execute(NETAGENT_BIN .. " net off >/dev/null 2>&1")
     inkview.WiFiPower(0)
     if was_connected then
         local orig_turn_off = NetworkMgr.turnOffWifi

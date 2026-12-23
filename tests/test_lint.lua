@@ -119,8 +119,8 @@ function M.run()
         "2-pb-send-to-pocketbook.lua must start netagent net on detached in background")
     check(s2pb_src:find("NetDisconnect", 1, true) == nil,
         "2-pb-send-to-pocketbook.lua must not call NetDisconnect")
-    check(s2pb_src:find('" net off', 1, true) == nil,
-        "2-pb-send-to-pocketbook.lua must not call netagent net off")
+    check(s2pb_src:match('" net off >/dev/null 2>&1"') ~= nil,
+        "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
     check(s2pb_src:find('" wifi off', 1, true) == nil,
         "2-pb-send-to-pocketbook.lua must not call netagent wifi off")
     check(s2pb_src:find("(function(", 1, true) == nil,

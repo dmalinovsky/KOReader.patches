@@ -870,12 +870,12 @@ function M.run()
                 and hasInkviewCall(state, "NetConnect"),
                 "powers radio, starts netagent net on detached, sleeps 1s, and connects")
             check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app >/dev/null 2>&1", true), "executes send_to_pb.app")
-            check(hasInkviewCall(state, "WiFiPower", 0)
+            check(hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
                 and state.wifi_disable_calls == 0
                 and not hasInkviewCall(state, "NetDisconnect")
-                and not hasExecCall(state, "netagent net off")
                 and not hasExecCall(state, "netagent wifi off"),
-                "powers radio off directly without NetDisconnect or netagent off calls")
+                "runs synchronous netagent net off and WiFiPower(0) without NetDisconnect or netagent wifi off")
             check(state.wifi_on == false and state.wifi_connected == false, "Wi-Fi off after sync")
             check(#state.closed_widgets == 1, "closes status banner")
             check(fm_refreshes == 1, "refreshes active FileManager on sync success")
@@ -910,13 +910,13 @@ function M.run()
             check(not hasExecCall(state, "netagent net on") and #state.sleep_durations == 0
                 and not hasInkviewCall(state, "NetConnect"),
                 "skips netagent net on, sleep, and NetConnect when already connected")
-            check(hasInkviewCall(state, "WiFiPower", 0)
+            check(hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
                 and state.wifi_disable_calls == 1
                 and not hasInkviewCall(state, "NetDisconnect")
-                and not hasExecCall(state, "netagent net off")
                 and not hasExecCall(state, "netagent wifi off")
                 and NetworkMgr.turnOffWifi == orig_turn_off,
-                "powers radio off directly, syncs NetworkMgr without NetDisconnect, and restores turnOffWifi")
+                "runs netagent net off and WiFiPower(0), syncs NetworkMgr without NetDisconnect, and restores turnOffWifi")
             check(#state.tasks == 1 and state.tasks[1].sec == 2 and state.standby_prevent_count == 0,
                 "unschedules keepWifiAlive and keeps only toast timeout")
             check(refreshes == 1, "refreshes active FileManager after sync")
@@ -943,11 +943,11 @@ function M.run()
             fm_menu.menu_items.pb_send_to_pocketbook_sync.callback()
             mocks.advanceTime(0)
             check(not hasExecCall(state, "send_to_pb.app"), "skips send_to_pb.app on NetConnect failure")
-            check(hasInkviewCall(state, "WiFiPower", 0)
+            check(hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state, "WiFiPower", 0)
                 and not hasInkviewCall(state, "NetDisconnect")
-                and not hasExecCall(state, "netagent net off")
                 and not hasExecCall(state, "netagent wifi off"),
-                "powers radio off directly after NetConnect failure without NetDisconnect or netagent off")
+                "runs netagent net off and WiFiPower(0) after NetConnect failure without NetDisconnect or netagent wifi off")
             check(refreshes == 0 and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi"
                 and state.standby_prevent_count == 0,
                 "shows Wi-Fi failure toast and skips FileManager refresh")
@@ -967,13 +967,13 @@ function M.run()
             fm_err.menu_items.pb_send_to_pocketbook_sync.callback()
             mocks.advanceTime(0)
             check(err_refreshes == 0
+                and hasExecCall(state_err, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
                 and hasInkviewCall(state_err, "WiFiPower", 0)
                 and not hasInkviewCall(state_err, "NetDisconnect")
-                and not hasExecCall(state_err, "netagent net off")
                 and not hasExecCall(state_err, "netagent wifi off")
                 and state_err.shown_widgets[#state_err.shown_widgets].text == "Send-to-PocketBook sync failed"
                 and state_err.standby_prevent_count == 0,
-                "shows sync failure toast and powers radio off directly on non-zero exit")
+                "shows sync failure toast and runs netagent net off and WiFiPower(0) on non-zero exit")
             mocks.advanceTime(2.0)
             check(state_err.standby_prevent_count == 0 and #state_err.tasks == 0,
                 "closes sync failure toast after timeout")
