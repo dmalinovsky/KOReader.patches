@@ -604,6 +604,48 @@ function M.run()
         empty_doc:setPageMargins(10, 20, 10, 20)
         check(empty_doc:getPageMargins().top == 20,
             "empty header (spacer only, no progress bar) reserves 0 top margin")
+
+        -- Frontlight toggle refreshes narrow header strip when only time is shown
+        local state_time = mocks.reset({
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "time", "battery", "spacer", "percentage" },
+                },
+            },
+        })
+        mocks.loadPatch("2-reader-header.lua")
+        local view_time = require("apps/reader/modules/readerview"):new{
+            state = { page = 1 },
+            dialog = {},
+        }
+        view_time:paintTo(nil, 0, 0)
+        state_time.dirty_calls = {}
+        view_time:onFrontlightStateChanged()
+        check(#state_time.dirty_calls == 1
+            and state_time.dirty_calls[1].region ~= nil
+            and state_time.dirty_calls[1].region.h == view_time._header_cache.last_h,
+            "frontlight toggle dirties header strip when time is enabled without frontlight/warmth")
+
+        -- Frontlight toggle skips repaint when frontlight, warmth, and time are all absent
+        local state_none = mocks.reset({
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "title", "spacer", "percentage" },
+                },
+            },
+        })
+        mocks.loadPatch("2-reader-header.lua")
+        local view_none = require("apps/reader/modules/readerview"):new{
+            state = { page = 1 },
+            dialog = {},
+        }
+        view_none:paintTo(nil, 0, 0)
+        state_none.dirty_calls = {}
+        view_none:onFrontlightStateChanged()
+        check(#state_none.dirty_calls == 0,
+            "frontlight toggle skips setDirty when frontlight, warmth, and time are absent")
     end
 
     -- 4. 2-disable-sticky-keys.lua

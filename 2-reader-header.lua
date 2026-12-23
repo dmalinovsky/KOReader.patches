@@ -981,13 +981,15 @@ ReaderView.onCloseWidget = function(self, ...)
     end
 end
 
-local function dirtyHeaderStrip(view, item_a, item_b)
+local function dirtyHeaderStrip(view, item_a, item_b, item_c)
     local h_settings = getHeaderSettings()
     if not h_settings.enabled then
         return
     end
     local items = h_settings.items
-    if not (hasItem(items, item_a) or (item_b and hasItem(items, item_b))) then
+    if not (hasItem(items, item_a)
+            or (item_b and hasItem(items, item_b))
+            or (item_c and hasItem(items, item_c))) then
         return
     end
     local dialog = view.dialog or (view.ui and view.ui.dialog)
@@ -1013,7 +1015,7 @@ ReaderView.onFrontlightStateChanged = function(self, ...)
     if orig_ReaderView_onFrontlightStateChanged then
         res = orig_ReaderView_onFrontlightStateChanged(self, ...)
     end
-    dirtyHeaderStrip(self, "frontlight", "frontlight_warmth")
+    dirtyHeaderStrip(self, "frontlight", "frontlight_warmth", "time")
     return res
 end
 
