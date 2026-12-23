@@ -3,6 +3,7 @@ local mocks = require("tests.mocks")
 local EXPECTED_PATCHES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
+    "2-fb2-mark-subtitle.lua",
     "2-fb2-to-epub.lua",
     "2-fm-unopened-filesize.lua",
     "2-open-url.lua",
@@ -83,6 +84,12 @@ function M.run()
             check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
             check(package.loaded["ffi/inkview"] == nil, name .. " must not eagerly require ffi/inkview at load time")
             check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
+        elseif name == "2-fb2-mark-subtitle.lua" then
+            check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
+            check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
+            check(package.loaded["ui/widget/infomessage"] == nil, name .. " must not eagerly require InfoMessage at load time")
+            check(package.loaded["ui/widget/inputdialog"] == nil, name .. " must not eagerly require InputDialog at load time")
+            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         elseif name == "2-fb2-to-epub.lua" then
             check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
             check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
@@ -144,6 +151,10 @@ function M.run()
         "2-pb-syslogger.lua must not call os.execute")
     check(syslogger_src:match("ffi%.load") == nil,
         "2-pb-syslogger.lua must not call ffi.load")
+
+    local fb2_sub_src = readAll(mocks.REPO_ROOT .. "/2-fb2-mark-subtitle.lua")
+    check(fb2_sub_src:find("(function(", 1, true) == nil,
+        "2-fb2-mark-subtitle.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

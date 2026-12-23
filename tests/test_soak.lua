@@ -16,6 +16,7 @@ local M = {}
 local PATCH_FILES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
+    "2-fb2-mark-subtitle.lua",
     "2-fb2-to-epub.lua",
     "2-fm-unopened-filesize.lua",
     "2-open-url.lua",
@@ -308,6 +309,50 @@ function M.run(cycles)
             state.files[epub_path] = nil
             state.exec_handler = nil
             FileManager.instance = nil
+
+            local soak_zip = soak_tmp_dir .. "/soak_sub_" .. i .. ".fb2.zip"
+            local sf = assert(io.open(soak_zip, "wb"))
+            sf:write("ORIG")
+            sf:close()
+            state.archives[soak_zip] = {
+                { path = "book.fb2", mode = "file", data = '<?xml version="1.0"?><FictionBook><body><section><p>***</p></section></body></FictionBook>' },
+            }
+            local sub_ui = {
+                document = { file = soak_zip, is_fb2 = true },
+                reloadDocument = function(_, after_close, _, after_open)
+                    if after_close then after_close() end
+                    if after_open then after_open() end
+                end,
+            }
+            local saved_hl_ui = hl.ui
+            hl.ui = sub_ui
+            hl.selected_text = { text = "***" }
+            local sub_btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+            check(sub_btn.show_in_highlight_dialog_func() == true, "soak expected subtitle highlight button")
+            local saved_rename = os.rename
+            os.rename = function(src, dst)
+                if state.archives[src] then
+                    state.archives[dst] = state.archives[src]
+                    state.archives[src] = nil
+                end
+                return saved_rename(src, dst)
+            end
+            sub_btn.callback()
+            local dlg = state.shown_widgets[#state.shown_widgets]
+            for _, row in ipairs(dlg.buttons) do
+                for _, b in ipairs(row) do
+                    if b.text == "Convert" then
+                        b.callback()
+                    end
+                end
+            end
+            os.rename = saved_rename
+            mocks.advanceTime(2.0)
+            check(state.archives[soak_zip][1].data:find("<subtitle>***</subtitle>", 1, true) ~= nil,
+                "soak expected subtitle conversion")
+            state.archives[soak_zip] = nil
+            os.remove(soak_zip)
+            hl.ui = saved_hl_ui
         end
 
         -- Exercise 2-pb-open-drm-native.lua EPUB archive scan, .acsm open, and onResume refresh
@@ -425,6 +470,9 @@ function M.run(cycles)
     check(state.counts.archiver_open == state.counts.archiver_close,
         string.format("unbalanced archiver open/close calls: open=%d close=%d",
             state.counts.archiver_open, state.counts.archiver_close))
+    check(state.counts.archiver_write_open == state.counts.archiver_write_close,
+        string.format("unbalanced archiver write open/close calls: open=%d close=%d",
+            state.counts.archiver_write_open, state.counts.archiver_write_close))
     check(tasks_before_shutdown == 0,
         string.format("expected 0 active poll timers before shutdown, got %d", tasks_before_shutdown))
     check(state.standby_prevent_count == 0,
@@ -432,7 +480,7 @@ function M.run(cycles)
     check(#menu_order.setting == 3,
         string.format("expected 3 header entries in menu_order.setting, got %d", #menu_order.setting))
     check(#menu_order.tools == 3 and #fm_menu_order.tools == 3,
-        string.format("expected 3 tools entries in reader/fm menu order, got %d/%d",
+        string.format("expected 3/3 tools entries in reader/fm menu order, got %d/%d",
             #menu_order.tools, #fm_menu_order.tools))
 
     -- Shutdown cleanup check

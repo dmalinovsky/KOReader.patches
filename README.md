@@ -9,6 +9,10 @@ Keeps the CREngine font size global across all reflowable books (EPUB, FB2, MOBI
 
 This patch disables sticky keys — it's skipping duplicate keypresses of the same key within specified time interval. It's useful for the devices with hardware problems.
 
+## [2-fb2-mark-subtitle.lua](2-fb2-mark-subtitle.lua)
+
+Converts matching `<p>...</p>` separator lines (such as `***` or `+++`) inside UTF-8 `.fb2.zip` `<body>` sections to `<subtitle>...</subtitle>`. Available inside the Reader via the text-selection popup (**Convert to subtitle**, pre-filled from a single-line selection). Trims spaces/NBSP and unwraps simple inline tags (`strong`, `emphasis`, `strikethrough`, `style`, `sub`, `sup`, `code`), skips `<description>`, `<title>`, comments, and `<binary>` blocks, preserves `<p>` attributes such as `id`, rewrites the archive atomically, and reloads the book at the current position.
+
 ## [2-fb2-to-epub.lua](2-fb2-to-epub.lua)
 
 Adds a **Convert to EPUB** button to the File Browser long-press menu for `.fb2` and `.fb2.zip` files, converting the book to `<name>.epub` (EPUB3) in the same folder using [fb2cng](https://github.com/rupor-github/fb2cng) while keeping the original FB2. Prompts before overwriting an existing `.epub` and refreshes the File Browser after completion.

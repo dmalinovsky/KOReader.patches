@@ -1800,7 +1800,242 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 13 patches", passed))
+    -- 15. 2-fb2-mark-subtitle.lua
+    do
+        local tmp_dir = mocks.makeTempDir()
+        local function writeFile(path, content)
+            local f = assert(io.open(path, "wb"))
+            f:write(content)
+            f:close()
+        end
+        local function readFile(path)
+            local f = assert(io.open(path, "rb"))
+            local s = f:read("*a")
+            f:close()
+            return s
+        end
+        local function exists(path)
+            local f = io.open(path, "rb")
+            if f then
+                f:close()
+                return true
+            end
+            return false
+        end
+        local function clickDialogButton(dlg, label)
+            for _, row in ipairs(dlg.buttons or {}) do
+                for _, btn in ipairs(row) do
+                    if btn.text == label then
+                        btn.callback()
+                        return true
+                    end
+                end
+            end
+            return false
+        end
+
+        local ok_all, err_all = pcall(function()
+            local state = mocks.reset()
+            mocks.loadPatch("2-fb2-mark-subtitle.lua")
+            local ReaderHighlight = require("apps/reader/modules/readerhighlight")
+
+            local reloads = 0
+            local ui = {
+                document = { file = tmp_dir .. "/book.epub", is_fb2 = false },
+                reloadDocument = function(_, after_close, _, after_open)
+                    reloads = reloads + 1
+                    if after_close then after_close() end
+                    if after_open then after_open() end
+                end,
+            }
+            local closed_hl = 0
+            local hl = setmetatable({
+                ui = ui,
+                selected_text = { text = "***" },
+                onClose = function() closed_hl = closed_hl + 1 end,
+            }, { __index = ReaderHighlight })
+            hl:init()
+
+            -- 15a. Highlight button visibility (.epub, plain .fb2, multi-line vs single-line .fb2.zip)
+            local btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+            check(btn.show_in_highlight_dialog_func() == false,
+                "highlight button hidden for non-FB2 document")
+
+            ui.document = { file = tmp_dir .. "/book.fb2", is_fb2 = true }
+            btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+            check(btn.show_in_highlight_dialog_func() == false,
+                "highlight button hidden for plain .fb2 document")
+
+            ui.document = { file = tmp_dir .. "/book.fb2.zip", is_fb2 = true }
+            hl.selected_text = { text = "***\n---" }
+            btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+            check(btn.show_in_highlight_dialog_func() == false,
+                "highlight button hidden for multi-line .fb2.zip selection")
+
+            hl.selected_text = { text = "  +++  " }
+            btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+            check(btn.show_in_highlight_dialog_func() == true,
+                "highlight button shown for single-line .fb2.zip selection")
+
+            btn.callback()
+            check(closed_hl == 1 and #state.shown_widgets == 1,
+                "highlight button closes highlight and opens InputDialog")
+            local dlg = state.shown_widgets[1]
+            check(dlg.input == "+++", "highlight InputDialog pre-fills trimmed selection")
+            check(clickDialogButton(dlg, "Cancel"), "InputDialog has Cancel button")
+            check(#state.closed_widgets == 1 and reloads == 0, "Cancel closes dialog without reloading")
+
+            -- Helper to track archive rename in mock state
+            local saved_rename = os.rename
+            local renamed_pairs = {}
+            os.rename = function(src, dst)
+                table.insert(renamed_pairs, { src = src, dst = dst })
+                if state.archives[src] then
+                    state.archives[dst] = state.archives[src]
+                    state.archives[src] = nil
+                end
+                return saved_rename(src, dst)
+            end
+
+            local ok_zip, err_zip = pcall(function()
+                -- 15b. Full UTF-8 .fb2.zip rewrite (body-only, inline tags, NBSP, entities, attrs, extra entries) + zero-match
+                local zip_fb2 = tmp_dir .. "/utf8.fb2.zip"
+                writeFile(zip_fb2, "ORIGZIP")
+                local utf8_xml = '<?xml version="1.0" encoding="utf-8"?>\n'
+                    .. '<FictionBook>\n'
+                    .. '<description><annotation><p>***</p></annotation></description>\n'
+                    .. '<body>\n'
+                    .. '<title><p>***</p></title>\n'
+                    .. '<!-- <p>***</p> -->\n'
+                    .. '<section>\n'
+                    .. '<p>***</p>\n'
+                    .. '<p>  \194\160***\194\160  </p>\n'
+                    .. '<p>&nbsp;***&nbsp;</p>\n'
+                    .. '<p id="s1"><strong><emphasis>***</emphasis></strong></p>\n'
+                    .. '<p>&#42;&#42;&#42;</p>\n'
+                    .. '<p><a l:href="#n1">***</a></p>\n'
+                    .. '<p>Text *** more</p>\n'
+                    .. '<poem><stanza><v>***</v></stanza></poem>\n'
+                    .. '<p/>\n'
+                    .. '</section>\n'
+                    .. '</body>\n'
+                    .. '<binary id="img.png"><p>***</p></binary>\n'
+                    .. '</FictionBook>\n'
+                state.archives[zip_fb2] = {
+                    { path = "notes.txt", mode = "file", data = "keep me verbatim" },
+                    { path = "book.fb2", mode = "file", data = utf8_xml },
+                }
+                local fsync_dir_before = state.counts.fsync_dir
+                reloads = 0
+                renamed_pairs = {}
+                ui.document = { file = zip_fb2, is_fb2 = true }
+                hl.selected_text = { text = "***" }
+                btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+                btn.callback()
+                dlg = state.shown_widgets[#state.shown_widgets]
+                check(dlg.input == "***", "InputDialog pre-fills ***")
+                clickDialogButton(dlg, "Convert")
+
+                local entries = state.archives[zip_fb2]
+                local rewritten = entries[2].data
+                check(reloads == 1
+                    and #renamed_pairs == 1
+                    and state.counts.fsync_dir == fsync_dir_before + 1
+                    and not exists(zip_fb2 .. ".subtitle.tmp"),
+                    ".fb2.zip rewritten atomically via temp rename with fsyncDirectory and reloads document")
+                check(#entries == 2 and entries[1].path == "notes.txt" and entries[1].data == "keep me verbatim",
+                    ".fb2.zip preserves unrelated archive entries verbatim")
+                check(rewritten:find("<annotation><p>***</p></annotation>", 1, true) ~= nil,
+                    "leaves <description> untouched")
+                check(rewritten:find("<title><p>***</p></title>", 1, true) ~= nil,
+                    "leaves <title> untouched")
+                check(rewritten:find("<!-- <p>***</p> -->", 1, true) ~= nil,
+                    "leaves XML comments untouched")
+                check(rewritten:find('<p><a l:href="#n1">***</a></p>', 1, true) ~= nil,
+                    "leaves <p> with non-formatting inline tags untouched")
+                check(rewritten:find('<p/>', 1, true) ~= nil,
+                    "leaves self-closing <p/> untouched")
+                check(rewritten:find('<binary id="img.png"><p>***</p></binary>', 1, true) ~= nil,
+                    "leaves <binary> untouched")
+                check(rewritten:find('<subtitle id="s1">***</subtitle>', 1, true) ~= nil,
+                    "preserves id attribute and unwraps strong/emphasis wrappers")
+                local _, sub_count = rewritten:gsub("<subtitle[^>]*>%*%*%*</subtitle>", "")
+                check(sub_count == 5, "replaced exactly 5 matching body <p> lines, got " .. tostring(sub_count))
+                local toast = state.shown_widgets[#state.shown_widgets]
+                check(toast.text == "Replaced 5 lines with <subtitle>" and toast.timeout == 2,
+                    "shows replacement count toast")
+
+                -- Zero-match path leaves archive and reloadDocument untouched
+                reloads = 0
+                renamed_pairs = {}
+                local before_zero = entries[2].data
+                btn.callback()
+                dlg = state.shown_widgets[#state.shown_widgets]
+                dlg._text = "###"
+                clickDialogButton(dlg, "Convert")
+                check(reloads == 0 and #renamed_pairs == 0 and state.archives[zip_fb2][2].data == before_zero,
+                    "zero matches skip rewrite and reload")
+                check(state.shown_widgets[#state.shown_widgets].text == "No matching <p> lines found",
+                    "zero matches show clear toast")
+
+                -- 15c. UTF-8 .fb2.zip with non-ASCII bullet separator, Cyrillic text, and singular toast
+                local sep_zip = tmp_dir .. "/utf8_sep.fb2.zip"
+                writeFile(sep_zip, "ORIGSEP")
+                local utf8_sep_xml = '<?xml version="1.0" encoding="utf-8"?>\n'
+                    .. '<FictionBook><body><section>'
+                    .. '<p>Глава</p>'
+                    .. '<p id="b2"><strong>\194\160• • •\194\160</strong></p>'
+                    .. '</section></body></FictionBook>'
+                state.archives[sep_zip] = {
+                    { path = "book.fb2", mode = "file", data = utf8_sep_xml },
+                }
+                ui.document = { file = sep_zip, is_fb2 = true }
+                hl.selected_text = { text = "• • •" }
+                reloads = 0
+                btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+                btn.callback()
+                dlg = state.shown_widgets[#state.shown_widgets]
+                clickDialogButton(dlg, "Convert")
+                local sep_out = state.archives[sep_zip][1].data
+                check(reloads == 1
+                    and sep_out:find('<subtitle id="b2">• • •</subtitle>', 1, true) ~= nil
+                    and sep_out:find("<p>Глава</p>", 1, true) ~= nil,
+                    "UTF-8 .fb2.zip converts non-ASCII separator and preserves Cyrillic text")
+                check(state.shown_widgets[#state.shown_widgets].text == "Replaced 1 line with <subtitle>",
+                    "singular toast for 1 replacement")
+
+                -- 15d. Archive write failure removes temp file, preserves original, and shows error toast
+                local fail_zip = tmp_dir .. "/fail.fb2.zip"
+                writeFile(fail_zip, "ORIGFAIL")
+                local orig_fail_xml = '<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>+++</p></section></body></FictionBook>'
+                state.archives[fail_zip] = {
+                    { path = "book.fb2", mode = "file", data = orig_fail_xml },
+                }
+                ui.document = { file = fail_zip, is_fb2 = true }
+                hl.selected_text = { text = "+++" }
+                state.archiver_write_fail = "add"
+                btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+                btn.callback()
+                dlg = state.shown_widgets[#state.shown_widgets]
+                clickDialogButton(dlg, "Convert")
+                state.archiver_write_fail = nil
+                check(not exists(fail_zip .. ".subtitle.tmp")
+                    and state.archives[fail_zip][1].data == orig_fail_xml
+                    and state.shown_widgets[#state.shown_widgets].text == "Failed to update FB2 file",
+                    "archive write failure removes temp file, preserves original, and shows error toast")
+            end)
+            os.rename = saved_rename
+            if not ok_zip then
+                error(err_zip, 0)
+            end
+        end)
+        mocks.removeDirRecursive(tmp_dir)
+        if not ok_all then
+            error(err_all, 0)
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 14 patches", passed))
 end
 
 return M

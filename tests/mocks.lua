@@ -298,6 +298,8 @@ function M.reset(opts)
             allow_standby = 0,
             archiver_open = 0,
             archiver_close = 0,
+            archiver_write_open = 0,
+            archiver_write_close = 0,
             fm_refresh = 0,
             fsync_file = 0,
             fsync_dir = 0,
@@ -412,8 +414,21 @@ function M.reset(opts)
                 if not e then
                     return nil
                 end
-                return { path = e.path, mode = e.mode or "file", size = #(e.data or "") }
+                return { index = idx, path = e.path, mode = e.mode or "file", size = #(e.data or "") }
             end
+        end
+        function Reader:extractToMemory(key)
+            local entries = self._entries or {}
+            if type(key) == "number" then
+                local e = entries[key]
+                return e and (e.mode or "file") == "file" and e.data or nil
+            end
+            for _, e in ipairs(entries) do
+                if e.path == key and (e.mode or "file") == "file" then
+                    return e.data
+                end
+            end
+            return nil
         end
         function Reader:close()
             if self._opened then
@@ -422,7 +437,56 @@ function M.reset(opts)
                 state.counts.archiver_close = state.counts.archiver_close + 1
             end
         end
-        return { Reader = Reader }
+
+        local Writer = {}
+        function Writer:new()
+            local o = { _opened = false, _entries = {} }
+            setmetatable(o, { __index = self })
+            return o
+        end
+        function Writer:open(path, format)
+            if state.archiver_write_fail == "open" then
+                self.err = "mock open failed"
+                return nil
+            end
+            self._path = path
+            self._format = format
+            self._entries = {}
+            self._opened = true
+            state.counts.archiver_write_open = state.counts.archiver_write_open + 1
+            return true
+        end
+        function Writer:setZipCompression(method)
+            self._compression = method
+            return true
+        end
+        function Writer:addFileFromMemory(entry_path, content)
+            if state.archiver_write_fail == "add" then
+                self.err = "mock write failed"
+                return nil
+            end
+            table.insert(self._entries, { path = entry_path, mode = "file", data = content })
+            return true
+        end
+        function Writer:close()
+            if not self._opened then
+                return true
+            end
+            self._opened = false
+            state.counts.archiver_write_close = state.counts.archiver_write_close + 1
+            if state.archiver_write_fail == "close" then
+                self.err = "mock close failed"
+                return false
+            end
+            state.archives[self._path] = self._entries
+            local f = io.open(self._path, "wb")
+            if f then
+                f:write("MOCKZIP")
+                f:close()
+            end
+            return true
+        end
+        return { Reader = Reader, Writer = Writer }
     end
 
     local Blitbuffer = {
@@ -542,10 +606,53 @@ function M.reset(opts)
     end
 
     package.preload["util"] = function()
+        local bit = require("bit")
+        local function unicodeCodepointToUtf8(c)
+            if not c or c < 0 then
+                return "\239\191\189"
+            elseif c < 0x80 then
+                return string.char(c)
+            elseif c < 0x800 then
+                return string.char(bit.bor(0xC0, bit.rshift(c, 6)), bit.bor(0x80, bit.band(c, 0x3F)))
+            elseif c < 0x10000 then
+                if c >= 0xD800 and c <= 0xDFFF then
+                    return "\239\191\189"
+                end
+                return string.char(
+                    bit.bor(0xE0, bit.rshift(c, 12)),
+                    bit.bor(0x80, bit.band(bit.rshift(c, 6), 0x3F)),
+                    bit.bor(0x80, bit.band(c, 0x3F))
+                )
+            elseif c < 0x110000 then
+                return string.char(
+                    bit.bor(0xF0, bit.rshift(c, 18)),
+                    bit.bor(0x80, bit.band(bit.rshift(c, 12), 0x3F)),
+                    bit.bor(0x80, bit.band(bit.rshift(c, 6), 0x3F)),
+                    bit.bor(0x80, bit.band(c, 0x3F))
+                )
+            end
+            return "\239\191\189"
+        end
+        local html_entities = {
+            { "&lt;", "<" },
+            { "&gt;", ">" },
+            { "&quot;", '"' },
+            { "&apos;", "'" },
+            { "&nbsp;", "\194\160" },
+            { "&#(%d+);", function(x) return unicodeCodepointToUtf8(tonumber(x)) end },
+            { "&#x(%x+);", function(x) return unicodeCodepointToUtf8(tonumber(x, 16)) end },
+            { "&amp;", "&" },
+        }
         return {
             cleanupSelectedText = function(s)
                 if type(s) ~= "string" then return "" end
                 return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+            end,
+            htmlEntitiesToUtf8 = function(text)
+                for _, t in ipairs(html_entities) do
+                    text = text:gsub(t[1], t[2])
+                end
+                return text
             end,
             getFriendlySize = function(size, right_align)
                 local frac_format = right_align and "%6.1f" or "%.1f"
