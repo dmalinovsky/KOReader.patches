@@ -38,18 +38,26 @@ local function refreshFileManager()
     end
 end
 
+local function noopTurnOffWifi(_, complete_callback)
+    if complete_callback then
+        complete_callback()
+    end
+end
+
 local function powerOffWifi(was_connected)
     if keepWifiAlive then
         UIManager:unschedule(keepWifiAlive)
     end
-    if was_connected then
-        NetworkMgr:disableWifi(nil, true)
-    else
-        inkview.NetDisconnect()
-    end
-    os.execute(NETAGENT_BIN .. " net off >/dev/null 2>&1")
     inkview.WiFiPower(0)
-    os.execute(NETAGENT_BIN .. " wifi off >/dev/null 2>&1")
+    if was_connected then
+        local orig_turn_off = NetworkMgr.turnOffWifi
+        NetworkMgr.turnOffWifi = noopTurnOffWifi
+        local ok, err = pcall(NetworkMgr.disableWifi, NetworkMgr, nil, true)
+        NetworkMgr.turnOffWifi = orig_turn_off
+        if not ok then
+            error(err)
+        end
+    end
 end
 
 local function runSync(status_msg)

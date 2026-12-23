@@ -117,8 +117,14 @@ function M.run()
     local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
     check(s2pb_src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,
         "2-pb-send-to-pocketbook.lua must start netagent net on detached in background")
-    check(s2pb_src:match('" net off >/dev/null 2>&1"') ~= nil,
-        "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
+    check(s2pb_src:find("NetDisconnect", 1, true) == nil,
+        "2-pb-send-to-pocketbook.lua must not call NetDisconnect")
+    check(s2pb_src:find('" net off', 1, true) == nil,
+        "2-pb-send-to-pocketbook.lua must not call netagent net off")
+    check(s2pb_src:find('" wifi off', 1, true) == nil,
+        "2-pb-send-to-pocketbook.lua must not call netagent wifi off")
+    check(s2pb_src:find("(function(", 1, true) == nil,
+        "2-pb-send-to-pocketbook.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
     check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
 
     local fb2_src = readAll(mocks.REPO_ROOT .. "/2-fb2-to-epub.lua")

@@ -337,6 +337,9 @@ function M.reset(opts)
         SetFrontlightColor = function(v) state.inkview_state.fl_color = v end,
         WiFiPower = function(v)
             state.wifi_on = (v ~= 0)
+            if v == 0 then
+                state.wifi_connected = false
+            end
             table.insert(state.inkview_calls, { fn = "WiFiPower", v = v })
         end,
         NetConnect = function(name)
@@ -741,14 +744,17 @@ function M.reset(opts)
             isConnected = function()
                 return state.wifi_connected
             end,
-            disableWifi = function(_, cb)
+            turnOffWifi = function(_, complete_callback)
+                inkview_mock.NetDisconnect()
+                if complete_callback then
+                    complete_callback()
+                end
+            end,
+            disableWifi = function(self, cb)
                 state.wifi_disable_calls = state.wifi_disable_calls + 1
                 state.wifi_connected = false
                 state.wifi_on = false
-                inkview_mock.NetDisconnect()
-                if cb then
-                    cb()
-                end
+                self:turnOffWifi(cb)
             end,
         }
         return NetworkMgr
