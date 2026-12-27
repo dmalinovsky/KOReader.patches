@@ -367,7 +367,7 @@ function M.reset(opts)
             table.insert(state.inkview_calls, { fn = "FullUpdateHQ" })
         end,
         adjustAreaDefault = function(data, line_len, vw, vh)
-            table.insert(state.inkview_calls, { fn = "adjustAreaDefault", line_len = line_len, vw = vw, vh = vh })
+            table.insert(state.inkview_calls, { fn = "adjustAreaDefault", data = data, line_len = line_len, vw = vw, vh = vh })
             -- Simulate in-place saturation adjustment mutating the first byte so restore can be verified
             if data ~= nil then
                 local p = ffi.cast("uint8_t*", data)

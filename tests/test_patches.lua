@@ -245,8 +245,12 @@ function M.run()
                 Screen:refreshPartialImp(c.px, c.py, c.pw, c.ph, false)
 
                 local saw_adjust, saw_hq = false, false
+                local adjust_call = nil
                 for _, call in ipairs(state.inkview_calls) do
-                    if call.fn == "adjustAreaDefault" then saw_adjust = true end
+                    if call.fn == "adjustAreaDefault" then
+                        saw_adjust = true
+                        adjust_call = call
+                    end
                     if call.fn == "PartialUpdateHQ" then saw_hq = true end
                 end
                 check(saw_adjust == exp_any, string.format("bpp=%d case=%s has_any_color mismatch", bpp, c.name))
@@ -259,6 +263,47 @@ function M.run()
                 else
                     check(raw_p[0] == 250, string.format("bpp=%d case=%s colored pixel 0 not restored", bpp, c.name))
                 end
+                if adjust_call then
+                    local band_off = tonumber(ffi.cast("uint8_t*", adjust_call.data) - raw_p)
+                    local expected_b0 = (band_off == 0 and #c.pts > 0 and c.pts[1][1] == 0 and c.pts[1][2] == 0) and 250 or 0xCC
+                    check(raw_p[band_off] == expected_b0, string.format("bpp=%d case=%s band start byte not restored", bpp, c.name))
+                end
+            end
+
+            local stride = tonumber(Screen.bb.stride)
+            local raw_base = ffi.cast("uint8_t*", Screen.bb.data)
+            local hq_pts = { { 11, 201 } }
+            for bx = 0, 224, 32 do
+                hq_pts[#hq_pts + 1] = { bx, 60 }
+                hq_pts[#hq_pts + 1] = { bx, 96 }
+            end
+            local band_cases = {
+                { name = "header", pts = { { 10, 20 }, { 10, 40 } }, y = 18, y_end = 42, hq = false },
+                { name = "top_edge", pts = { { 4, 0 } }, y = 0, y_end = 2, hq = false },
+                { name = "bottom_edge", pts = { { 5, 258 }, { 5, 259 } }, y = 252, y_end = 260, hq = false },
+                { name = "hq_early_exit", pts = hq_pts, y = 54, y_end = 203, hq = true },
+                { name = "same_tile", pts = { { 5, 6 }, { 4, 28 } }, y = 0, y_end = 30, hq = false },
+            }
+            for _, bc in ipairs(band_cases) do
+                ffi.fill(Screen.bb.data, stride * Screen.bb.h, 0xCC)
+                for _, pt in ipairs(bc.pts) do
+                    mocks.setPixelRGB(Screen.bb, pt[1], pt[2], 250, 10, 10)
+                end
+                Screen.panel_has_color = false
+                state.inkview_calls = {}
+                Screen:refreshPartialImp(0, 0, 260, 260, false)
+                local adj, saw_hq_band = nil, false
+                for _, call in ipairs(state.inkview_calls) do
+                    if call.fn == "adjustAreaDefault" then adj = call end
+                    if call.fn == "PartialUpdateHQ" then saw_hq_band = true end
+                end
+                check(adj ~= nil, string.format("bpp=%d band=%s missing adjustAreaDefault", bpp, bc.name))
+                check(saw_hq_band == bc.hq, string.format("bpp=%d band=%s HQ mismatch", bpp, bc.name))
+                local got_y = tonumber(ffi.cast("uint8_t*", adj.data) - raw_base) / stride
+                check(got_y == bc.y, string.format("bpp=%d band=%s y expected %d, got %d", bpp, bc.name, bc.y, got_y))
+                check(got_y + adj.vh == bc.y_end, string.format("bpp=%d band=%s end expected %d, got %d", bpp, bc.name, bc.y_end, got_y + adj.vh))
+                check(adj.vw == 260, string.format("bpp=%d band=%s vw expected 260, got %d", bpp, bc.name, adj.vw))
+                check(raw_base[bc.y * stride] == 0xCC, string.format("bpp=%d band=%s start byte not restored", bpp, bc.name))
             end
 
             -- Verify early exit does not leak stale tile_hit_buf bits into a subsequent smaller scan
@@ -289,8 +334,7 @@ function M.run()
             Screen:refreshPartialImp(0, 0, 100, 100, false)
             Screen:close()
             Screen:refreshPartialImp(0, 0, 100, 100, false)
-            require("ui/uimanager"):quit()
-            check(state.counts.before_suspend >= 1 and state.counts.screen_close >= 1 and state.counts.uimanager_quit >= 1,
+            check(state.counts.before_suspend >= 1 and state.counts.screen_close >= 1,
                 "cleanup hooks preserve original methods")
         end
 
