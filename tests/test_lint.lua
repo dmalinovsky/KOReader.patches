@@ -14,7 +14,6 @@ local EXPECTED_PATCHES = {
     "2-pb-syslogger.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
-    "2-skip-repaints.lua",
 }
 
 local REMOVED_PATCHES = {
@@ -22,6 +21,7 @@ local REMOVED_PATCHES = {
     "2-pb-keep-boot-page.lua",
     "2-pb-notification-standby.lua",
     "2-save-cre-cache-on-open.lua",
+    "2-skip-repaints.lua",
 }
 
 local function fileExists(path)
@@ -112,9 +112,6 @@ function M.run()
         "2-pb-frontlight-sync.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
     check(sync_src:match("scheduleIn%(%s*POLL_INTERVAL_SEC") == nil,
         "2-pb-frontlight-sync.lua must not schedule a permanent POLL_INTERVAL_SEC timer")
-
-    local skip_src = readAll(mocks.REPO_ROOT .. "/2-skip-repaints.lua")
-    check(skip_src:match("os%.time") == nil, "2-skip-repaints.lua must use monotonic ui/time, not os.time")
 
     local open_drm_src = readAll(mocks.REPO_ROOT .. "/2-pb-open-drm-native.lua")
     check(open_drm_src:match("ffi%.load") == nil, "2-pb-open-drm-native.lua must use require('ffi/inkview'), not ffi.load")

@@ -812,24 +812,6 @@ function M.run()
             "nil reload normalized to false")
     end
 
-    -- 8. 2-skip-repaints.lua
-    do
-        local state = mocks.reset()
-        local UIManager = require("ui/uimanager")
-        mocks.loadPatch("2-skip-repaints.lua")
-
-        local wrapped = UIManager.forceRePaint
-        UIManager:forceRePaint()
-        check(state.counts.force_repaint == 0, "forceRePaint suppressed before 15s")
-        mocks.advanceTime(14.9)
-        UIManager:forceRePaint()
-        check(state.counts.force_repaint == 0, "forceRePaint still suppressed at 14.9s")
-        mocks.advanceTime(0.1)
-        local res = UIManager:forceRePaint()
-        check(state.counts.force_repaint == 1 and res == "repainted", "forceRePaint runs at 15.0s")
-        check(UIManager.forceRePaint ~= wrapped, "forceRePaint self-unhooks after deadline")
-    end
-
     local function hasExecCall(state, needle, exact)
         for _, cmd in ipairs(state.exec_calls) do
             if exact and cmd == needle or not exact and cmd:find(needle, 1, true) then

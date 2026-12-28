@@ -61,10 +61,6 @@ This patch reloads current book after making user hyphenation change. It's usefu
 
 See https://github.com/koreader/koreader/issues/13462 for more details.
 
-## [2-skip-repaints.lua](2-skip-repaints.lua)
-
-Suppresses `UIManager:forceRePaint()` during the first 15 seconds of startup so the previous screen remains visible while KOReader loads the initial book, then unhooks itself cleanly.
-
 ## Testing
 
 Run the LuaJIT lint, unit/integration, and memory-leak soak test suite:

@@ -27,7 +27,6 @@ local PATCH_FILES = {
     "2-pb-syslogger.lua",
     "2-reader-header.lua",
     "2-reload-book-on-hyphen-change.lua",
-    "2-skip-repaints.lua",
 }
 
 local function clearMockLogs(state)
@@ -134,12 +133,6 @@ function M.run(cycles)
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
     state.files[soak_tmp_dir .. "/bin/fbc"] = "file"
     state.files[soak_tmp_dir .. "/bin/fbc.yaml"] = "file"
-
-    -- Let 2-skip-repaints pass its 15s startup deadline and unhook cleanly
-    local wrapped_force_repaint = UIManager.forceRePaint
-    mocks.advanceTime(15.1)
-    UIManager:forceRePaint()
-    check(UIManager.forceRePaint ~= wrapped_force_repaint, "2-skip-repaints.lua did not self-unhook after 15s")
 
     -- Track every closed per-book object with weak keys + immediate boolean values
     -- so entries stay alive iff the object itself is still referenced.
