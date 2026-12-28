@@ -80,10 +80,6 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
-        elseif name == "2-pb-open-drm-native.lua" then
-            check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
-            check(package.loaded["ffi/inkview"] == nil, name .. " must not eagerly require ffi/inkview at load time")
-            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         elseif name == "2-fb2-mark-subtitle.lua" then
             check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
             check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
@@ -98,11 +94,6 @@ function M.run()
         elseif name == "2-fm-unopened-filesize.lua" then
             check(package.loaded["listmenu"] == nil, name .. " must not eagerly require listmenu at load time")
             check(package.loaded["bookinfomanager"] == nil, name .. " must not eagerly require bookinfomanager at load time")
-        elseif name == "2-pb-syslogger.lua" then
-            check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
-            check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
-            check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
-            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         end
     end
 

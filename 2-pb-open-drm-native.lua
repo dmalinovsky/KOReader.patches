@@ -6,6 +6,10 @@ end
 local FileManager = require("apps/filemanager/filemanager")
 local ReaderUI = require("apps/reader/readerui")
 local filemanagerutil = require("apps/filemanager/filemanagerutil")
+local Archiver = require("ffi/archiver")
+local inkview = require("ffi/inkview")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
 
 local NATIVE_EXTS = {
     acsm = true,
@@ -20,9 +24,6 @@ local OB_WITHRETURN = 0x02
 local OPENBOOK_FLAGS = OB_ADDTOLAST + OB_WITHRETURN
 local PDF_SCAN_BYTES = 65536
 
-local Archiver
-local inkview
-local logger
 local checked_file
 local pending_fm_refresh
 
@@ -32,9 +33,6 @@ local function getExt(path)
 end
 
 local function isDrmEpub(path)
-    if not Archiver then
-        Archiver = require("ffi/archiver")
-    end
     local arc = Archiver.Reader:new()
     if not arc:open(path) then
         return false
@@ -87,7 +85,7 @@ local function shouldOpenNative(path)
     end
     local ext = getExt(path)
     if NATIVE_EXTS[ext] then
-        return true, ext
+        return lfs.attributes(path, "mode") == "file", ext
     elseif ext == "epub" or ext == "epub3" then
         return isDrmEpub(path), ext
     elseif ext == "pdf" then
@@ -97,10 +95,6 @@ local function shouldOpenNative(path)
 end
 
 local function openInNativeReader(path, ext)
-    if not inkview then
-        inkview = require("ffi/inkview")
-        logger = require("logger")
-    end
     if FileManager.instance and (ext == "acsm" or ext == "lcpl") then
         pending_fm_refresh = true
     end
@@ -135,7 +129,7 @@ end
 
 local orig_showReader = ReaderUI.showReader
 function ReaderUI:showReader(file, provider, seamless, is_provider_forced, after_open_callback)
-    if file and not is_provider_forced and not provider and file ~= checked_file then
+    if file and not is_provider_forced and not self.reloading and file ~= checked_file then
         local is_native, ext = shouldOpenNative(file)
         if is_native then
             openInNativeReader(file, ext)

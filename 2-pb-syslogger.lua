@@ -5,6 +5,11 @@ if not Device:isPocketBook() then
     return
 end
 
+local DataStorage = require("datastorage")
+local ffi = require("ffi")
+local ffiutil = require("ffi/util")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
 local UIManager = require("ui/uimanager")
 local time = require("ui/time")
 local powerd = Device:getPowerDevice()
@@ -14,6 +19,7 @@ local MAX_BOOT_LOG_BYTES = 512 * 1024
 local TRIM_KEEP_BYTES = 384 * 1024
 local KEEP_PREV_BOOTS = 5
 local ANCHOR_BYTES = 256
+local SAME_BOOT_TAIL_BYTES = 32 * 1024
 local SYSLOG_ACTION_READ_ALL = 3
 local SYSLOG_ACTION_SIZE_BUFFER = 10
 local MIN_KLOG_BUF = 65536
@@ -24,12 +30,6 @@ local UPTIME_PATH = "/proc/uptime"
 local MEMINFO_PATH = "/proc/meminfo"
 local SELF_STATUS_PATH = "/proc/self/status"
 local BATTERY_UV_PATH = "/sys/class/power_supply/battery/voltage_now"
-
-local DataStorage
-local ffi
-local ffiutil
-local lfs
-local logger
 
 local initialized = false
 local suspended = false
@@ -118,14 +118,14 @@ local function readHealthLine(tag)
     local up_str = up_num and (tostring(math.floor(up_num)) .. "s") or "?"
 
     local mem_avail, mem_free, rss = readMemSummary()
-    local bat = powerd and powerd:getCapacity()
+    local bat = powerd:getCapacity()
     local bat_str = bat and (tostring(bat) .. "%") or "?"
 
     local line = string.format(
         "# [%s] [%s] up=%s mem_avail=%s mem_free=%s rss=%s bat=%s",
         ts, tag, up_str, formatMB(mem_avail), formatMB(mem_free), formatMB(rss), bat_str
     )
-    if powerd and powerd:isCharging() then
+    if powerd:isCharging() then
         line = line .. " chg=1"
     end
     local uv_line = readFirstLine(BATTERY_UV_PATH)
@@ -138,20 +138,23 @@ end
 
 local function readKernelLog()
     if not klog_buf then
-        local sz = tonumber(ffi.C.klogctl(SYSLOG_ACTION_SIZE_BUFFER, nil, 0))
-        if not sz or sz <= 0 then
+        local sz = ffi.C.klogctl(SYSLOG_ACTION_SIZE_BUFFER, nil, 0)
+        if sz <= 0 then
             sz = 262144
         end
         klog_buf_size = math.max(MIN_KLOG_BUF, math.min(MAX_KLOG_BUF, sz))
         klog_buf = ffi.new("char[?]", klog_buf_size)
     end
-    local n = tonumber(ffi.C.klogctl(SYSLOG_ACTION_READ_ALL, klog_buf, klog_buf_size))
-    if not n or n <= 0 then
+    local n = ffi.C.klogctl(SYSLOG_ACTION_READ_ALL, klog_buf, klog_buf_size)
+    if n < 0 then
         if not klog_warned then
             klog_warned = true
             logger.warn("pb-syslogger: klogctl read failed, errno:", ffi.errno())
         end
         return nil
+    end
+    if n == 0 then
+        return ""
     end
     return ffi.string(klog_buf, n)
 end
@@ -223,7 +226,7 @@ local function rotateIfNewBoot()
     local first_line = f:read("*l") or ""
     local old_boot_id = first_line:match("^# boot_id=([^\r\n]+)")
     if old_boot_id == boot_id then
-        local tail = readTail(f, 2048)
+        local tail = readTail(f, SAME_BOOT_TAIL_BYTES)
         f:close()
         local last_data_line = nil
         for line in tail:gmatch("[^\n]+") do
@@ -283,7 +286,6 @@ local function trimLogIfNeeded(size)
     end
     tmp:write("# boot_id=", boot_id, "\n# [", os.date("%Y-%m-%d %H:%M:%S"), "] [TRIMMED]\n")
     tmp:write(tail)
-    tmp:flush()
     ffiutil.fsyncOpenedFile(tmp)
     tmp:close()
     os.rename(tmp_path, current_path)
@@ -291,11 +293,6 @@ local function trimLogIfNeeded(size)
 end
 
 local function ensureInit()
-    DataStorage = require("datastorage")
-    ffi = require("ffi")
-    ffiutil = require("ffi/util")
-    lfs = require("libs/libkoreader-lfs")
-    logger = require("logger")
     pcall(ffi.cdef, "int klogctl(int type, char *bufp, int len);")
 
     log_dir = DataStorage:getDataDir() .. "/syslogs"
@@ -310,13 +307,6 @@ local function flushLog(tag)
     if not initialized then
         ensureInit()
     end
-    local created = false
-    local existing = io.open(current_path, "rb")
-    if existing then
-        existing:close()
-    else
-        created = true
-    end
 
     local raw = readKernelLog()
     local delta = raw and extractDelta(raw) or ""
@@ -324,18 +314,18 @@ local function flushLog(tag)
     if not f then
         return
     end
+    local created = (f:seek("end") == 0)
     if created then
         f:write("# boot_id=", boot_id, "\n")
     end
-    f:write(readHealthLine(tag), "\n")
     if #delta > 0 then
         f:write(delta)
         if delta:byte(#delta) ~= 10 then
             f:write("\n")
         end
     end
+    f:write(readHealthLine(tag), "\n")
     local size = f:seek("cur")
-    f:flush()
     ffiutil.fsyncOpenedFile(f)
     f:close()
     if created then

@@ -76,7 +76,7 @@ function M.run()
         mocks.loadPatch("2-pb-frontlight-sync.lua")
 
         check(#state.tasks == 0, "frontlight-sync must not schedule an idle poll timer")
-        check(powerd.is_fl_on == true, "initial is_fl_on synced")
+        check(powerd:isFrontlightOn() == true, "initial frontlight state is on")
 
         -- waitEvent caps nil or >2.0s deadlines to now + 2.0s while preserving shorter deadlines
         Device.input:waitEvent(1000000, nil)
@@ -90,7 +90,7 @@ function M.run()
         state.inkview_state.fl_enabled = 0
         Device.input:waitEvent(state.now_us, nil)
         check(state.counts.state_changed == 1, "waitEvent detects frontlight off and calls orig_stateChanged once")
-        check(powerd.is_fl_on == false, "powerd.is_fl_on updated to false")
+        check(powerd:isFrontlightOn() == false, "frontlight is now off")
         check(#state.tasks == 0, "frontlight off detection leaves 0 idle tasks")
 
         -- Hardware frontlight toggle on
@@ -125,12 +125,12 @@ function M.run()
         local resume_saw_on = nil
         table.insert(state.listeners, {
             onResume = function()
-                resume_saw_on = powerd.is_fl_on
+                resume_saw_on = powerd:isFrontlightOn()
             end,
         })
         state.inkview_state.fl_enabled = 1
         powerd:afterResume()
-        check(resume_saw_on == true, "afterResume syncs frontlight state before broadcasting Resume")
+        check(resume_saw_on == true, "afterResume sees up-to-date frontlight state during Resume")
         check(#state.tasks == 0, "afterResume does not arm an idle poll timer")
         local before_poll_sc = state.counts.state_changed
         Device.input:waitEvent(state.now_us, nil)
@@ -155,36 +155,36 @@ function M.run()
             state.inkview_state.fl_enabled = 0
         end)
         check(state.counts.state_changed == sc + 1, "autostandby wake detects immediate frontlight off toggle")
-        check(powerd.is_fl_on == false, "autostandby wake updates powerd.is_fl_on")
+        check(powerd:isFrontlightOn() == false, "autostandby wake sees frontlight off")
         check(state.standby_prevent_count == 0, "immediate wake detection does not hold standby")
         check(#state.tasks == 0, "immediate wake detection leaves 0 idle tasks")
 
-        -- 2. Delayed long-press toggle caught by wake burst
+        -- 2. Delayed long-press toggle caught by wake burst without manual preventStandby broadcasts
         sc = state.counts.state_changed
         simulateAutostandbyWake(10.0, nil)
         check(state.counts.state_changed == sc, "eventless wake without change does not fire stateChanged yet")
-        check(state.standby_prevent_count == 1, "eventless wake holds standby during burst")
+        check(state.standby_prevent_count == 0, "eventless wake relies on PR #16604 instead of manual preventStandby")
         check(#state.tasks == 1 and state.tasks[1].sec == 0.5, "eventless wake arms 0.5s burst poll")
         mocks.advanceTime(0.5)
         check(state.counts.state_changed == sc, "first burst tick waits while toggle in progress")
-        check(state.standby_prevent_count == 1, "standby stays held while burst active")
+        check(state.standby_prevent_count == 0, "standby_prevent_count stays 0 during burst")
         state.inkview_state.fl_enabled = 1
         mocks.advanceTime(0.5)
         check(state.counts.state_changed == sc + 1, "delayed toggle detected at 1.0s burst tick")
-        check(powerd.is_fl_on == true, "delayed toggle updates powerd.is_fl_on")
-        check(state.standby_prevent_count == 0, "delayed detection releases standby early")
+        check(powerd:isFrontlightOn() == true, "delayed toggle sees frontlight on")
+        check(state.standby_prevent_count == 0, "standby_prevent_count stays 0 after detection")
         check(#state.tasks == 0, "delayed detection leaves 0 idle tasks")
 
         -- 3. False wake (no toggle) expires cleanly after 4 burst checks
         sc = state.counts.state_changed
         simulateAutostandbyWake(10.0, nil)
-        check(state.standby_prevent_count == 1, "false wake holds standby")
+        check(#state.tasks == 1, "false wake arms burst poll")
         mocks.advanceTime(2.0)
         check(state.counts.state_changed == sc, "false wake does not emit spurious stateChanged")
-        check(state.standby_prevent_count == 0, "false wake releases standby after burst expires")
+        check(state.standby_prevent_count == 0, "false wake emits no preventStandby")
         check(#state.tasks == 0, "false wake leaves 0 idle tasks")
 
-        -- 4. Input-event wake does not hold standby
+        -- 4. Input-event wake does not arm burst
         sc = state.counts.state_changed
         local evs = simulateAutostandbyWake(10.0, { "Tap" })
         check(evs and evs[1] == "Tap", "waitEvent preserves returned input events")
@@ -192,12 +192,12 @@ function M.run()
         check(state.counts.state_changed == sc and #state.tasks == 0,
             "input-event wake leaves 0 idle tasks")
 
-        -- 5. beforeSuspend mid-burst releases standby and ignores suspended wakes until afterResume
+        -- 5. beforeSuspend mid-burst unschedules polling
         simulateAutostandbyWake(10.0, nil)
-        check(state.standby_prevent_count == 1, "pre-suspend wake burst armed")
+        check(#state.tasks == 1, "pre-suspend wake burst armed")
         powerd:beforeSuspend()
         check(state.standby_prevent_count == 0 and #state.tasks == 0,
-            "beforeSuspend mid-burst releases standby and unschedules polling")
+            "beforeSuspend mid-burst unschedules polling")
         simulateAutostandbyWake(10.0, nil)
         check(state.standby_prevent_count == 0 and #state.tasks == 0,
             "eventless waitEvent while suspended does not start wake burst")
@@ -205,12 +205,12 @@ function M.run()
         check(state.standby_prevent_count == 0 and #state.tasks == 0,
             "afterResume leaves 0 idle tasks cleanly")
 
-        -- 6. KOReader powerd:stateChanged() mid-burst releases standby cleanly
+        -- 6. KOReader powerd:stateChanged() mid-burst stops wake burst cleanly
         simulateAutostandbyWake(10.0, nil)
-        check(state.standby_prevent_count == 1, "burst armed before KOReader toggle")
+        check(#state.tasks == 1 and state.standby_prevent_count == 0, "burst armed before KOReader toggle")
         state.inkview_state.fl_enabled = 0
         powerd:stateChanged()
-        check(state.standby_prevent_count == 0, "powerd:stateChanged mid-burst releases standby")
+        check(state.standby_prevent_count == 0, "powerd:stateChanged mid-burst leaves standby_prevent_count at 0")
         check(#state.tasks == 0, "powerd:stateChanged mid-burst leaves 0 idle tasks")
     end
 
@@ -1252,6 +1252,9 @@ function M.run()
         -- 11b. License files (.acsm/.lcpl/.lcpdf) launch OpenBook + selective onResume refresh
         do
             local state, _, _, filemanagerutil, fm_inst = setupPatch()
+            state.files["/mnt/ext1/loan.acsm"] = "file"
+            state.files["/mnt/ext1/loan.lcpl"] = "file"
+            state.files["/mnt/ext1/book.lcpdf"] = "file"
             filemanagerutil.openFile(fm_inst, "/mnt/ext1/loan.acsm")
             check(#state.inkview_calls == 1 and #state.fm_open_calls == 0
                 and state.counts.archiver_open == 0,
@@ -1276,6 +1279,11 @@ function M.run()
                 ".lcpdf opens via OpenBook")
             fm_inst:onResume()
             check(fm_inst.refreshes == 2, "onResume does not refresh after .lcpdf")
+
+            -- Missing .acsm falls through to KOReader instead of calling OpenBook on a stale path
+            filemanagerutil.openFile(fm_inst, "/mnt/ext1/deleted.acsm")
+            check(#state.inkview_calls == 3 and #state.fm_open_calls == 1,
+                "missing .acsm falls through to KOReader open")
         end
 
         -- 11c. EPUB DRM detection (rights.xml, license.lcpl vs font obfuscation & plain)
@@ -1447,6 +1455,18 @@ function M.run()
             check(#state2.inkview_calls == 0 and #state2.reader_show_calls == 1
                 and state2.reader_show_calls[1].provider == fake_prov,
                 "forced Open-With provider skips native redirect")
+
+            -- Non-forced default provider (e.g., FileManager:openFile) still redirects DRM book
+            ReaderUI:showReader(drm_epub, fake_prov, nil, nil)
+            check(#state2.inkview_calls == 1 and #state2.reader_show_calls == 1,
+                "non-forced default provider redirects DRM book to native reader")
+
+            -- Reloading skips native redirect
+            ReaderUI.reloading = true
+            ReaderUI:showReader(drm_epub, fake_prov, nil, nil)
+            ReaderUI.reloading = nil
+            check(#state2.inkview_calls == 1 and #state2.reader_show_calls == 2,
+                "self.reloading skips native redirect")
 
             -- Cold start (no FileManager.instance or ReaderUI.instance) uses OB_ADDTOLAST (1) only
             local state3, _, ReaderUI3 = setupPatch({
@@ -1801,6 +1821,67 @@ function M.run()
                 "trimmed log preserves boot_id header and adds TRIMMED marker")
             check(#trimmed <= 400 * 1024 and #trimmed >= 350 * 1024,
                 "trimmed log stays near 384 KiB target, got " .. tostring(#trimmed))
+
+            -- 14i2. Large (>2 KiB) dmesg delta on EXIT still writes health line at EOF and archives cleanly
+            local big_exit_delta = string.rep("<6>[  600.000000] exit burst line\n", 80)
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-6", function() return "<6>[0.1] start\n" end)
+            mocks.advanceTime(0.01)
+            local flushLog6 = findUpValue(powerd.beforeSuspend, "flushLog")
+            local _, klog_idx6 = findUpValue(flushLog6, "readKernelLog")
+            debug.setupvalue(flushLog6, klog_idx6, function() return "<6>[0.1] start\n" .. big_exit_delta end)
+            UIManager:quit()
+            content = readAllFile(current_log)
+            check(content:match("%[EXIT%][^\n]*\n$") ~= nil, "EXIT health line is written after dmesg delta at EOF")
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-7", function() return "<6>[0.1] boot7\n" end)
+            mocks.advanceTime(0.01)
+            archives = listBootLogs(log_dir)
+            local newest = archives[#archives]
+            check(newest ~= nil and newest:match("%-unclean%.log$") == nil,
+                "large dmesg delta on EXIT archives cleanly without -unclean, got " .. tostring(newest))
+
+            -- 14i3. 0-byte current.log gets # boot_id= written on flush
+            writeAllFile(current_log, "")
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-8", function() return "<6>[0.1] zero\n" end)
+            mocks.advanceTime(0.01)
+            content = readAllFile(current_log)
+            check(content:match("^# boot_id=boot%-8\n") ~= nil, "0-byte current.log writes boot_id header")
+
+            -- 14i4. Same-boot restart preserves last_anchor across >4 KiB of quiet health lines
+            local quiet_pad = string.rep("# [2026-03-01 00:00:00] [TICK] up=100s mem_avail=500MB mem_free=400MB rss=50MB bat=90%\n", 60)
+            writeAllFile(current_log, "# boot_id=boot-9\n<6>[1.0] anchor line\n" .. quiet_pad)
+            state, Device, UIManager, powerd = loadSysloggerWithStubs(tmp_dir, "boot-9", function()
+                return "<6>[1.0] anchor line\n<6>[2.0] new after quiet\n"
+            end)
+            mocks.advanceTime(0.01)
+            content = readAllFile(current_log)
+            local _, anchor_cnt = content:gsub("anchor line", "")
+            check(anchor_cnt == 1 and content:find("new after quiet", 1, true) ~= nil,
+                "same-boot restart preserves anchor across >4 KiB of health lines")
+
+            -- 14i5. Empty klogctl (return 0) returns "" without warning
+            local kstate = mocks.reset({ data_dir = tmp_dir .. "/empty_klog" })
+            mocks.loadPatch("2-pb-syslogger.lua")
+            local kpowerd = require("device"):getPowerDevice()
+            local kflush = findUpValue(kpowerd.beforeSuspend, "flushLog")
+            local orig_readKlog = findUpValue(kflush, "readKernelLog")
+            local orig_klogctl = ffi.C.klogctl
+            local klog_zero_ok, klog_zero_err = pcall(function()
+                -- Use a stub ffi table on readKernelLog upvalue to simulate klogctl returning 0
+                local _, ffi_idx = findUpValue(orig_readKlog, "ffi")
+                local fake_ffi = {
+                    C = { klogctl = function(act) return act == 10 and 65536 or 0 end },
+                    new = ffi.new,
+                    string = ffi.string,
+                    errno = function() return 1 end,
+                }
+                debug.setupvalue(orig_readKlog, ffi_idx, fake_ffi)
+                local res = orig_readKlog()
+                check(res == "", "klogctl returning 0 yields empty string")
+                check(#kstate.logs == 0, "klogctl returning 0 does not log warning")
+            end)
+            if not klog_zero_ok then
+                error(klog_zero_err, 0)
+            end
 
             -- 14j. Non-PocketBook device guard is a complete no-op
             local non_pb_dir = tmp_dir .. "/nonpb"

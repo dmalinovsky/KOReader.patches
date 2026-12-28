@@ -19,38 +19,24 @@ local SUSPEND_GAP = time.ms(200)
 local last_on
 local pollBurst
 local burst_remaining = 0
-local standby_held = false
 local suspended = false
 
 local function syncCachedState()
     last_on = powerd:isFrontlightOn()
-    powerd.is_fl_on = last_on
 end
 
 local function isActiveAndUnlocked()
     return inkview.IsTaskActive() ~= 0 and inkview.hw_get_keylock() == 0
 end
 
-local function releaseStandby()
-    if standby_held then
-        standby_held = false
-        UIManager:allowStandby()
-    end
-end
-
 local function stopBurst()
     burst_remaining = 0
-    releaseStandby()
     UIManager:unschedule(pollBurst)
 end
 
 local function startBurst()
     UIManager:unschedule(pollBurst)
     burst_remaining = WAKE_BURST_CHECKS
-    if not standby_held then
-        standby_held = true
-        UIManager:preventStandby()
-    end
     UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollBurst)
 end
 
@@ -63,7 +49,6 @@ local function checkFrontlight()
     local is_on = powerd:isFrontlightOn()
     if is_on ~= last_on then
         last_on = is_on
-        powerd.is_fl_on = is_on
         logger.dbg("PB Frontlight Sync Patch: state changed -> on:", is_on)
         orig_stateChanged(powerd)
         return true
@@ -77,10 +62,8 @@ pollBurst = function()
         burst_remaining = changed and 0 or (burst_remaining - 1)
         if burst_remaining > 0 then
             UIManager:scheduleIn(WAKE_POLL_INTERVAL_SEC, pollBurst)
-            return
         end
     end
-    releaseStandby()
 end
 
 -- Keep last_on in sync when KOReader toggles the frontlight itself.
@@ -103,7 +86,7 @@ local orig_afterResume = powerd.afterResume
 function powerd:afterResume(...)
     suspended = false
     stopBurst()
-    -- Sync before Resume is broadcast so listeners (footer/header) see up-to-date frontlight state.
+    -- Sync before Resume is broadcast so we don't fire a duplicate FrontlightStateChanged.
     syncCachedState()
     return orig_afterResume(self, ...)
 end
@@ -111,11 +94,12 @@ end
 local input = Device.input
 local orig_waitEvent = input.waitEvent
 function input:waitEvent(now, deadline)
-    if not suspended then
-        local cap = (now or time.now()) + POLL_INTERVAL
-        if not deadline or deadline > cap then
-            deadline = cap
-        end
+    if suspended then
+        return orig_waitEvent(self, now, deadline)
+    end
+    local cap = (now or time.now()) + POLL_INTERVAL
+    if not deadline or deadline > cap then
+        deadline = cap
     end
     local boot_before = time.boottime_or_realtime()
     local mono_before = time.now()
