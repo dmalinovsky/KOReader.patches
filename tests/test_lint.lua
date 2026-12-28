@@ -61,6 +61,9 @@ function M.run()
 
         local chunk, err = loadfile(fullpath)
         check(chunk ~= nil, "syntax error in " .. name .. ": " .. tostring(err))
+        local src = readAll(fullpath)
+        check(src:find("(function(", 1, true) == nil,
+            name .. " must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
         -- Verify zero global variable leaks when loading patch under strict _G metatable
         mocks.reset()
@@ -94,15 +97,11 @@ function M.run()
 
     local sync_src = readAll(mocks.REPO_ROOT .. "/2-pb-frontlight-sync.lua")
     check(sync_src:match("POLL_INTERVAL_SEC%s*=%s*2%.0") ~= nil, "2-pb-frontlight-sync.lua must preserve POLL_INTERVAL_SEC = 2.0")
-    check(sync_src:find("(function(", 1, true) == nil,
-        "2-pb-frontlight-sync.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
     check(sync_src:match("scheduleIn%(%s*POLL_INTERVAL_SEC") == nil,
         "2-pb-frontlight-sync.lua must not schedule a permanent POLL_INTERVAL_SEC timer")
 
     local open_drm_src = readAll(mocks.REPO_ROOT .. "/2-pb-open-drm-native.lua")
     check(open_drm_src:match("ffi%.load") == nil, "2-pb-open-drm-native.lua must use require('ffi/inkview'), not ffi.load")
-    check(open_drm_src:find("(function(", 1, true) == nil,
-        "2-pb-open-drm-native.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
     check(s2pb_src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,
@@ -113,31 +112,15 @@ function M.run()
         "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
     check(s2pb_src:find('" wifi off', 1, true) == nil,
         "2-pb-send-to-pocketbook.lua must not call netagent wifi off")
-    check(s2pb_src:find("(function(", 1, true) == nil,
-        "2-pb-send-to-pocketbook.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
     check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
 
-    local fb2_src = readAll(mocks.REPO_ROOT .. "/2-fb2-to-epub.lua")
-    check(fb2_src:find("(function(", 1, true) == nil,
-        "2-fb2-to-epub.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
-
-    local fm_size_src = readAll(mocks.REPO_ROOT .. "/2-fm-unopened-filesize.lua")
-    check(fm_size_src:find("(function(", 1, true) == nil,
-        "2-fm-unopened-filesize.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
-
     local syslogger_src = readAll(mocks.REPO_ROOT .. "/2-pb-syslogger.lua")
-    check(syslogger_src:find("(function(", 1, true) == nil,
-        "2-pb-syslogger.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
     check(syslogger_src:match("scheduleIn") == nil,
         "2-pb-syslogger.lua must use waitEvent + CLOCK_BOOTTIME + tickAfterNext instead of scheduleIn")
     check(syslogger_src:match("os%.execute") == nil,
         "2-pb-syslogger.lua must not call os.execute")
     check(syslogger_src:match("ffi%.load") == nil,
         "2-pb-syslogger.lua must not call ffi.load")
-
-    local fb2_sub_src = readAll(mocks.REPO_ROOT .. "/2-fb2-mark-subtitle.lua")
-    check(fb2_sub_src:find("(function(", 1, true) == nil,
-        "2-fb2-mark-subtitle.lua must avoid (function( so Send-to-PocketBook libmagic sees text/plain")
 
     print(string.format("[PASS] test_lint: %d checks passed across %d patches", passed, #EXPECTED_PATCHES))
 end

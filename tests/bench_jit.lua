@@ -150,9 +150,12 @@ local function benchHeader()
             doc_props = { display_title = "Sample Long Book Title for Header Benchmark", authors = "Author" },
             document = {
                 getPageCount = function() return 1000 end,
-                getToc = function()
+            },
+            toc = {
+                toc = nil,
+                fillToc = function(self)
                     state.counts.get_toc = state.counts.get_toc + 1
-                    return toc
+                    self.toc = toc
                 end,
             },
             view = {

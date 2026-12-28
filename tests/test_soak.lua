@@ -166,6 +166,11 @@ function M.run(cycles)
                 doc_settings = { data = { doc_pages = 100 } },
                 document = doc,
                 toc = {
+                    toc = nil,
+                    fillToc = function(self)
+                        state.counts.get_toc = state.counts.get_toc + 1
+                        self.toc = toc
+                    end,
                     getChapterPagesDone = function(_, p) return (p - 1) % 10 end,
                     getChapterPageCount = function() return 10 end,
                     getChapterPagesLeft = function(_, p) return 10 - ((p - 1) % 10) end,

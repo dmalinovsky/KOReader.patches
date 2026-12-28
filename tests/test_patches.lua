@@ -397,12 +397,13 @@ function M.run()
                 doc_settings = { data = { doc_pages = 5 } }, -- intentionally stale (< 12)
                 document = {
                     getPageCount = function() return 100 end,
-                    getToc = function()
-                        state.counts.get_toc = state.counts.get_toc + 1
-                        return { { depth = 1, page = 10 }, { depth = 1, page = 50 } }
-                    end,
                 },
                 toc = {
+                    toc = nil,
+                    fillToc = function(self)
+                        state.counts.get_toc = state.counts.get_toc + 1
+                        self.toc = { { depth = 1, page = 10 }, { depth = 1, page = 50 } }
+                    end,
                     getChapterPagesDone = function() return 20 end,
                     getChapterPageCount = function() return 10 end,
                     getChapterPagesLeft = function() return 0 end,
@@ -690,6 +691,107 @@ function M.run()
         view_none:onFrontlightStateChanged()
         check(#state_none.dirty_calls == 0,
             "frontlight toggle skips setDirty when frontlight, warmth, and time are absent")
+
+        -- Scroll mode, last-chapter pages_left, frontmatter chapter_progress, screen_pages time-to-read,
+        -- ReaderToc chapter markers, overlay guard, onResume/onNetworkConnected, single-pass TextWidget, menu flags
+        local state_edge = mocks.reset({
+            initial_settings = {
+                custom_header = {
+                    enabled = true,
+                    items = { "page_progress", "pages_left", "chapter_progress", "chapter_time_to_read", "spacer", "wifi" },
+                    show_progress_bar = true,
+                    progress_bar_mode = "book",
+                    chapter_markers = "main",
+                },
+            },
+        })
+        mocks.loadPatch("2-reader-header.lua")
+        local EdgeView = require("apps/reader/modules/readerview")
+        local EdgeMenu = require("apps/reader/modules/readermenu")
+        local saw_screen_pages = nil
+        local toc_entries = { { depth = 1, page = 10 }, { depth = 2, page = 25 }, { depth = 1, page = 60 } }
+        local edge_view = EdgeView:new{
+            state = {}, -- scroll mode: state.page is nil
+            dialog = {},
+            ui = {
+                document = {
+                    getPageCount = function() return 100 end,
+                    getTotalPagesLeft = function(_, p) return 100 - p end,
+                },
+                toc = {
+                    toc = nil,
+                    fillToc = function(self)
+                        state_edge.counts.get_toc = state_edge.counts.get_toc + 1
+                        self.toc = toc_entries
+                    end,
+                    getChapterPagesLeft = function(_, p, screen_pages)
+                        if screen_pages ~= nil then
+                            saw_screen_pages = screen_pages
+                            return 8
+                        end
+                        return nil -- last chapter / TOC-less book
+                    end,
+                    getChapterPagesDone = function() return nil end, -- frontmatter before first TOC entry
+                    getChapterPageCount = function() return 10 end,
+                },
+                statistics = {
+                    getTimeForPages = function(_, n) return n .. "m" end,
+                },
+                view = {
+                    footer = { pageno = 4, pages = 100, percent_finished = 0.04 },
+                },
+            },
+        }
+        edge_view.ui.dialog = edge_view.dialog
+
+        edge_view:paintTo(nil, 0, 0)
+        local left_txt = state_edge.painted_texts[1].text
+        check(left_txt:find("4\u{00A0}/\u{00A0}100", 1, true) ~= nil,
+            "scroll mode uses footer.pageno when state.page is nil: got " .. tostring(left_txt))
+        check(left_txt:find("⇒\u{00A0}96", 1, true) ~= nil,
+            "pages_left falls back to doc:getTotalPagesLeft when chapter pages left is nil: got " .. tostring(left_txt))
+        check(left_txt:find("4\u{00A0}//\u{00A0}10", 1, true) ~= nil,
+            "frontmatter chapter_progress uses pageno when getChapterPagesDone is nil: got " .. tostring(left_txt))
+        check(saw_screen_pages == true and left_txt:find("⤻\u{00A0}8m", 1, true) ~= nil,
+            "chapter_time_to_read passes screen_pages=true to getChapterPagesLeft")
+        local edge_pb = state_edge.painted_pbs[1]
+        check(state_edge.counts.get_toc == 1 and edge_pb.ticks and #edge_pb.ticks == 2
+            and edge_pb.ticks[1] == 10 and edge_pb.ticks[2] == 60,
+            "chapter markers populate from ui.toc:fillToc() and filter main chapters")
+
+        -- Single-pass TextWidget allocation: changing footer.pageno allocates only 1 TextWidget (not 2)
+        local text_new_before = state_edge.counts.text_new
+        edge_view.ui.view.footer.pageno = 5
+        edge_view:paintTo(nil, 0, 0)
+        check(state_edge.counts.text_new == text_new_before + 1,
+            "changing non-truncated header text allocates 1 TextWidget, got " .. tostring(state_edge.counts.text_new - text_new_before))
+        check(state_edge.counts.get_toc == 1, "cached ReaderToc markers avoid re-calling fillToc on page turn")
+
+        -- dirtyHeaderStrip overlay guard and onResume/onNetworkConnected hooks
+        state_edge.dirty_calls = {}
+        state_edge.topmost_widget = { covers_fullscreen = true }
+        edge_view:onResume()
+        edge_view:onNetworkConnected()
+        check(#state_edge.dirty_calls == 0, "dirtyHeaderStrip skipped when topmost widget covers_fullscreen")
+        state_edge.topmost_widget = { covers_header = true }
+        edge_view:onNetworkDisconnected()
+        check(#state_edge.dirty_calls == 0, "dirtyHeaderStrip skipped when topmost widget covers_header")
+        state_edge.topmost_widget = nil
+        edge_view:onResume()
+        edge_view:onNetworkConnected()
+        check(#state_edge.dirty_calls == 2, "onResume and onNetworkConnected dirty header strip when visible")
+
+        -- Menu flags: Remove all fillers keep_menu_open, toggle items check_callback_updates_menu
+        local edge_menu = EdgeMenu:new{ menu_items = {}, view = edge_view, ui = edge_view.ui }
+        edge_menu:setUpdateItemTable()
+        check(edge_menu.menu_items.header_toggle.check_callback_updates_menu == true,
+            "header_toggle sets check_callback_updates_menu")
+        local items_sub = edge_menu.menu_items.header_settings.sub_item_table[1].sub_item_table
+        local filler_sub = items_sub[#items_sub].sub_item_table
+        check(filler_sub[3].keep_menu_open == true, "Remove all fillers sets keep_menu_open = true")
+        local time_sub = items_sub[1].sub_item_table
+        check(time_sub[1].check_callback_updates_menu == true and time_sub[2].check_callback_updates_menu == true,
+            "item toggle and hide-icon toggle set check_callback_updates_menu")
     end
 
     -- 4. 2-disable-sticky-keys.lua
@@ -2210,7 +2312,7 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 14 patches", passed))
+    print(string.format("[PASS] test_patches: %d assertions passed across all 13 patches", passed))
 end
 
 return M

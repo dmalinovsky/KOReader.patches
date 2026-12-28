@@ -833,6 +833,9 @@ function M.reset(opts)
         state.standby_prevent_count = state.standby_prevent_count - 1
         state.counts.allow_standby = state.counts.allow_standby + 1
     end
+    function UIManager:getTopmostVisibleWidget()
+        return state.topmost_widget
+    end
     package.preload["ui/uimanager"] = function() return UIManager end
 
     package.preload["ui/network/manager"] = function()

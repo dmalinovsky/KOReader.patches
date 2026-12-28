@@ -29,24 +29,24 @@ local concat = table.concat
 
 -- Available header items
 local HEADER_ITEMS = {
-    time = { name = T(_("Current time (%1)"), "⌚"), is_spacer = false },
-    battery = { name = T(_("Battery percentage (%1)"), ""), is_spacer = false },
-    wifi = { name = T(_("Wi-Fi status (%1)"), ""), is_spacer = false },
-    percentage = { name = T(_("Progress percentage (%1)"), "%"), is_spacer = false },
-    page_progress = { name = T(_("Current page (%1)"), "/"), is_spacer = false },
-    pages_left_book = { name = T(_("Pages left in book (%1)"), "→"), is_spacer = false },
-    pages_left = { name = T(_("Pages left in chapter (%1)"), "⇒"), is_spacer = false },
-    chapter_progress = { name = T(_("Current page in chapter (%1)"), "//"), is_spacer = false },
-    book_time_to_read = { name = T(_("Time left to finish book (%1)"), "⏳"), is_spacer = false },
-    chapter_time_to_read = { name = T(_("Time left to finish chapter (%1)"), "⤻"), is_spacer = false },
-    title = { name = _("Book title"), is_spacer = false },
-    author = { name = _("Book author"), is_spacer = false },
-    chapter = { name = _("Chapter title"), is_spacer = false },
-    frontlight = { name = T(_("Brightness level (%1)"), "☼"), is_spacer = false },
-    frontlight_warmth = { name = T(_("Warmth level (%1)"), "⊛"), is_spacer = false },
-    mem_usage = { name = T(_("KOReader memory usage (%1)"), ""), is_spacer = false },
-    bookmark_count = { name = T(_("Bookmark count (%1)"), "\u{F097}"), is_spacer = false },
-    spacer = { name = _("Dynamic filler"), is_spacer = true },
+    time = { name = T(_("Current time (%1)"), "⌚"), has_icon = true },
+    battery = { name = T(_("Battery percentage (%1)"), ""), has_icon = true },
+    wifi = { name = T(_("Wi-Fi status (%1)"), "") },
+    percentage = { name = T(_("Progress percentage (%1)"), "%"), has_icon = true },
+    page_progress = { name = T(_("Current page (%1)"), "/") },
+    pages_left_book = { name = T(_("Pages left in book (%1)"), "→"), has_icon = true },
+    pages_left = { name = T(_("Pages left in chapter (%1)"), "⇒"), has_icon = true },
+    chapter_progress = { name = T(_("Current page in chapter (%1)"), "//"), has_icon = true },
+    book_time_to_read = { name = T(_("Time left to finish book (%1)"), "⏳"), has_icon = true },
+    chapter_time_to_read = { name = T(_("Time left to finish chapter (%1)"), "⤻"), has_icon = true },
+    title = { name = _("Book title") },
+    author = { name = _("Book author") },
+    chapter = { name = _("Chapter title") },
+    frontlight = { name = T(_("Brightness level (%1)"), "☼"), has_icon = true },
+    frontlight_warmth = { name = T(_("Warmth level (%1)"), "⊛"), has_icon = true },
+    mem_usage = { name = T(_("KOReader memory usage (%1)"), ""), has_icon = true },
+    bookmark_count = { name = T(_("Bookmark count (%1)"), "\u{F097}"), has_icon = true },
+    spacer = { name = _("Dynamic filler") },
 }
 
 local ITEMS_ORDER = {
@@ -127,29 +127,16 @@ local function parseColorOrDefault(hex, default_hex)
 end
 
 local function normalizeSettings(s)
-    if not s.items then s.items = { "time", "battery", "spacer", "percentage" } end
-    if not s.separator_style then s.separator_style = 1 end
-    if s.custom_separator == nil then s.custom_separator = " - " end
+    for k, v in pairs(newDefaultSettings()) do
+        if s[k] == nil then
+            s[k] = v
+        end
+    end
     if SEPARATOR_STYLES[s.separator_style] == "custom" then
         s.item_separator = s.custom_separator
     else
         s.item_separator = SEPARATOR_STYLES[s.separator_style] or "  "
     end
-    if s.enabled == nil then s.enabled = true end
-    if s.show_progress_bar == nil then s.show_progress_bar = true end
-    if s.progress_bar_height == nil then s.progress_bar_height = 4 end
-    if s.progress_bar_mode == nil then s.progress_bar_mode = "book" end
-    if s.chapter_markers == nil then s.chapter_markers = "none" end
-    if s.font_size == nil then s.font_size = 14 end
-    if s.font_bold == nil then s.font_bold = false end
-    if s.hide_icons == nil then s.hide_icons = {} end
-    if s.wifi_on_only == nil then s.wifi_on_only = false end
-    if s.title_max_width == nil then s.title_max_width = 100 end
-    if s.author_max_count == nil then s.author_max_count = 2 end
-    if s.header_top_margin == nil then s.header_top_margin = 2 end
-    if s.header_side_margin == nil then s.header_side_margin = 10 end
-    if s.header_bottom_margin == nil then s.header_bottom_margin = 2 end
-    if s.follow_book_margins == nil then s.follow_book_margins = false end
     s.progress_bar_read_color = normalizeHexColor(s.progress_bar_read_color) or DEFAULT_PB_COLORS.read
     s.progress_bar_unread_color = normalizeHexColor(s.progress_bar_unread_color) or DEFAULT_PB_COLORS.unread
     s.progress_bar_marker_color = normalizeHexColor(s.progress_bar_marker_color) or DEFAULT_PB_COLORS.marker
@@ -190,8 +177,56 @@ local function toggleItem(items_list, item_key)
     table.insert(items_list, item_key)
 end
 
+local function getFooter(view)
+    return view.footer or (view.ui and view.ui.view and view.ui.view.footer)
+end
+
+local function getCurrentPage(view)
+    local footer = getFooter(view)
+    return (footer and footer.pageno) or (view.state and view.state.page) or 1
+end
+
+local function getPageCount(view)
+    local footer = getFooter(view)
+    if footer and type(footer.pages) == "number" and footer.pages > 0 then
+        return footer.pages
+    end
+    local doc = view.ui and view.ui.document
+    if doc and doc.getPageCount then
+        local n = doc:getPageCount()
+        if type(n) == "number" and n > 0 then
+            return n
+        end
+    end
+    local doc_data = view.ui and view.ui.doc_settings and view.ui.doc_settings.data
+    if doc_data and type(doc_data.doc_pages) == "number" and doc_data.doc_pages > 0 then
+        return doc_data.doc_pages
+    end
+    return 1
+end
+
+local function ensureHeaderCache(view)
+    local cache = view._header_cache
+    if not cache then
+        cache = {
+            text_slots = {},
+            gen_cache = {},
+            group_texts = {},
+            group_has_title = {},
+            cur_items = {},
+            layout_tokens = {},
+        }
+        view._header_cache = cache
+    end
+    return cache
+end
+
+local MEM_CACHE_TTL = time.s(15)
+
 -- Generators
-local function generate_time(self, h_settings)
+local GENERATORS = {}
+
+function GENERATORS.time(self, h_settings)
     local time_string = datetime.secondsToHour(os.time(), G_reader_settings:isTrue("twelve_hour_clock")) or ""
     if time_string:match("^%d:") then
         time_string = "0" .. time_string
@@ -202,7 +237,7 @@ local function generate_time(self, h_settings)
     return "⌚ " .. time_string
 end
 
-local function generate_battery(self, h_settings)
+function GENERATORS.battery(self, h_settings)
     if not Device:hasBattery() then
         return ""
     end
@@ -216,7 +251,7 @@ local function generate_battery(self, h_settings)
     return batt_prefix .. batt_lvl .. "%"
 end
 
-local function generate_wifi(self, h_settings)
+function GENERATORS.wifi(self, h_settings)
     if NetworkMgr:isWifiOn() then
         return ""
     elseif h_settings.wifi_on_only then
@@ -225,27 +260,8 @@ local function generate_wifi(self, h_settings)
     return ""
 end
 
-local function getPageCount(view)
-    local footer = view.footer or (view.ui and view.ui.view and view.ui.view.footer)
-    if footer and type(footer.pages) == "number" and footer.pages > 0 then
-        return footer.pages
-    end
-    local doc = view.ui and view.ui.document
-    if doc and type(doc.getPageCount) == "function" then
-        local n = doc:getPageCount()
-        if type(n) == "number" and n > 0 then
-            return n
-        end
-    end
-    local doc_data = view.ui and view.ui.doc_settings and view.ui.doc_settings.data
-    if doc_data and type(doc_data.doc_pages) == "number" and doc_data.doc_pages > 0 then
-        return doc_data.doc_pages
-    end
-    return 1
-end
-
-local function generate_percentage(self, h_settings)
-    local pageno = (self.state and self.state.page) or 1
+function GENERATORS.percentage(self, h_settings)
+    local pageno = getCurrentPage(self)
     local pages = getPageCount(self)
     local pct = min(100, max(0, floor((pageno / pages) * 100 + 0.5)))
     if h_settings.hide_icons["percentage"] then
@@ -254,26 +270,27 @@ local function generate_percentage(self, h_settings)
     return "(" .. pct .. "%)"
 end
 
-local function generate_page_progress(self, h_settings)
-    local pageno = (self.state and self.state.page) or 1
-    local pages = getPageCount(self)
-    return ("%d / %d"):format(pageno, pages)
+function GENERATORS.page_progress(self)
+    return ("%d / %d"):format(getCurrentPage(self), getPageCount(self))
 end
 
-local function generate_pages_left_book(self, h_settings)
-    local pageno = (self.state and self.state.page) or 1
+function GENERATORS.pages_left_book(self, h_settings)
     local pages = getPageCount(self)
-    local remaining = max(0, pages - pageno)
+    local remaining = max(0, pages - getCurrentPage(self))
     if h_settings.hide_icons["pages_left_book"] then
         return ("%d / %d"):format(remaining, pages)
     end
     return ("→ %d / %d"):format(remaining, pages)
 end
 
-local function generate_pages_left(self, h_settings)
-    local pageno = (self.state and self.state.page) or 1
+function GENERATORS.pages_left(self, h_settings)
     if self.ui and self.ui.toc then
-        local left = self.ui.toc:getChapterPagesLeft(pageno) or 0
+        local pageno = getCurrentPage(self)
+        local left = self.ui.toc:getChapterPagesLeft(pageno)
+        if left == nil then
+            local doc = self.ui.document
+            left = doc and doc.getTotalPagesLeft and doc:getTotalPagesLeft(pageno) or 0
+        end
         if h_settings.hide_icons["pages_left"] then
             return ("%d"):format(left)
         end
@@ -282,12 +299,13 @@ local function generate_pages_left(self, h_settings)
     return ""
 end
 
-local function generate_chapter_progress(self, h_settings)
-    local pageno = (self.state and self.state.page) or 1
+function GENERATORS.chapter_progress(self, h_settings)
     if self.ui and self.ui.toc then
-        local pages_done = (self.ui.toc:getChapterPagesDone(pageno) or 0) + 1
+        local pageno = getCurrentPage(self)
         local pages_chapter = self.ui.toc:getChapterPageCount(pageno) or 0
         if pages_chapter > 0 then
+            local done = self.ui.toc:getChapterPagesDone(pageno)
+            local pages_done = done and (done + 1) or pageno
             if h_settings.hide_icons["chapter_progress"] then
                 return ("%d / %d"):format(pages_done, pages_chapter)
             end
@@ -297,14 +315,11 @@ local function generate_chapter_progress(self, h_settings)
     return ""
 end
 
-local function generate_book_time_to_read(self, h_settings)
+function GENERATORS.book_time_to_read(self, h_settings)
     local doc = self.ui and self.ui.document
     local stats = self.ui and self.ui.statistics
-    if doc and stats
-            and type(doc.getTotalPagesLeft) == "function"
-            and type(stats.getTimeForPages) == "function" then
-        local pageno = (self.state and self.state.page) or 1
-        local left = doc:getTotalPagesLeft(pageno)
+    if doc and stats and doc.getTotalPagesLeft and stats.getTimeForPages then
+        local left = doc:getTotalPagesLeft(getCurrentPage(self))
         if type(left) == "number" then
             local time_str = stats:getTimeForPages(left)
             if time_str then
@@ -318,17 +333,14 @@ local function generate_book_time_to_read(self, h_settings)
     return ""
 end
 
-local function generate_chapter_time_to_read(self, h_settings)
+function GENERATORS.chapter_time_to_read(self, h_settings)
     local stats = self.ui and self.ui.statistics
-    if stats and type(stats.getTimeForPages) == "function" then
-        local pageno = (self.state and self.state.page) or 1
-        local left
+    if stats and stats.getTimeForPages then
+        local pageno = getCurrentPage(self)
         local toc = self.ui.toc
-        if toc and type(toc.getChapterPagesLeft) == "function" then
-            left = toc:getChapterPagesLeft(pageno)
-        end
+        local left = toc and toc.getChapterPagesLeft and toc:getChapterPagesLeft(pageno, true)
         local doc = self.ui.document
-        if not left and doc and type(doc.getTotalPagesLeft) == "function" then
+        if left == nil and doc and doc.getTotalPagesLeft then
             left = doc:getTotalPagesLeft(pageno)
         end
         if type(left) == "number" then
@@ -344,40 +356,35 @@ local function generate_chapter_time_to_read(self, h_settings)
     return ""
 end
 
-local function generate_title(self, h_settings)
+function GENERATORS.title(self)
     return self.ui and self.ui.doc_props and self.ui.doc_props.display_title or ""
 end
 
-local function generate_author(self, h_settings)
+function GENERATORS.author(self, h_settings)
     if not self.ui or not self.ui.doc_props then
         return ""
     end
     local author = self.ui.doc_props.authors or ""
     if author:find("\n", 1, true) then
         local authors_list = util.splitToArray(author, "\n")
-        local nb_authors = #authors_list
-        local max_count = h_settings.author_max_count or 2
-        if nb_authors <= max_count then
+        local max_count = h_settings.author_max_count
+        if #authors_list <= max_count then
             author = concat(authors_list, ", ")
         else
-            local displayed = {}
-            for i = 1, max_count do
-                displayed[i] = authors_list[i]
-            end
-            author = concat(displayed, ", ") .. " et al."
+            author = concat(authors_list, ", ", 1, max_count) .. " et al."
         end
     end
     return author
 end
 
-local function generate_chapter(self, h_settings)
+function GENERATORS.chapter(self)
     if self.ui and self.ui.toc then
-        return self.ui.toc:getTocTitleByPage((self.state and self.state.page) or 1) or ""
+        return self.ui.toc:getTocTitleByPage(getCurrentPage(self)) or ""
     end
     return ""
 end
 
-local function generate_frontlight(self, h_settings)
+function GENERATORS.frontlight(self, h_settings)
     if not Device:hasFrontlight() then
         return ""
     end
@@ -391,7 +398,7 @@ local function generate_frontlight(self, h_settings)
     return prefix .. _("Off")
 end
 
-local function generate_frontlight_warmth(self, h_settings)
+function GENERATORS.frontlight_warmth(self, h_settings)
     if not Device:hasNaturalLight() then
         return ""
     end
@@ -406,12 +413,9 @@ local function generate_frontlight_warmth(self, h_settings)
     return prefix .. _("Off")
 end
 
-local MEM_CACHE_TTL = time.s(15)
-
-local function generate_mem_usage(self, h_settings)
+function GENERATORS.mem_usage(self, h_settings)
     local now = time.now()
-    self._header_cache = self._header_cache or { text_slots = {} }
-    local cache = self._header_cache
+    local cache = ensureHeaderCache(self)
     if not cache.mem_time or (now - cache.mem_time >= MEM_CACHE_TTL) then
         local statm = io.open("/proc/self/statm", "r")
         if statm then
@@ -433,7 +437,7 @@ local function generate_mem_usage(self, h_settings)
     return " " .. val
 end
 
-local function generate_bookmark_count(self, h_settings)
+function GENERATORS.bookmark_count(self, h_settings)
     if not self.ui or not self.ui.annotation then
         return ""
     end
@@ -443,26 +447,6 @@ local function generate_bookmark_count(self, h_settings)
     end
     return "\u{F097}" .. count
 end
-
-local GENERATORS = {
-    time = generate_time,
-    battery = generate_battery,
-    wifi = generate_wifi,
-    percentage = generate_percentage,
-    page_progress = generate_page_progress,
-    pages_left_book = generate_pages_left_book,
-    pages_left = generate_pages_left,
-    chapter_progress = generate_chapter_progress,
-    book_time_to_read = generate_book_time_to_read,
-    chapter_time_to_read = generate_chapter_time_to_read,
-    title = generate_title,
-    author = generate_author,
-    chapter = generate_chapter,
-    frontlight = generate_frontlight,
-    frontlight_warmth = generate_frontlight_warmth,
-    mem_usage = generate_mem_usage,
-    bookmark_count = generate_bookmark_count,
-}
 
 local function trimTrailingSpaces(s)
     local i = #s
@@ -482,26 +466,6 @@ local function trimTrailingSpaces(s)
     return s:sub(1, i)
 end
 
-local function fitText(raw_text, max_width, face, bold)
-    if not raw_text or raw_text == "" or max_width <= 0 then
-        return ""
-    end
-    local nbsp_text = raw_text:gsub(" ", "\u{00A0}")
-    local tmp = TextWidget:new{
-        text = nbsp_text,
-        max_width = max_width,
-        face = face,
-        bold = bold,
-        padding = 0,
-    }
-    local fitted, ellipsis = tmp:getFittedText()
-    tmp:free()
-    if ellipsis then
-        fitted = trimTrailingSpaces(fitted) .. "…"
-    end
-    return BD.auto(fitted)
-end
-
 local function getOrCreateTextSlot(cache, slot_idx, raw_text, max_w, face, bold)
     if not raw_text or raw_text == "" or max_w <= 0 then
         return nil
@@ -517,49 +481,48 @@ local function getOrCreateTextSlot(cache, slot_idx, raw_text, max_w, face, bold)
         return slot
     end
 
-    local fitted = fitText(raw_text, max_w, face, bold)
-    if fitted == "" then
-        return nil
-    end
-
-    if not slot then
-        local w = TextWidget:new{
-            text = fitted,
+    local nbsp_text = raw_text:gsub(" ", "\u{00A0}")
+    local w = TextWidget:new{
+        text = BD.auto(nbsp_text),
+        max_width = max_w,
+        face = face,
+        bold = bold,
+        fgcolor = HEADER_FONT_COLOR,
+        padding = 0,
+    }
+    local fitted, ellipsis = w:getFittedText()
+    if ellipsis then
+        local clean = BD.auto(trimTrailingSpaces(fitted) .. "…")
+        w:free()
+        w = TextWidget:new{
+            text = clean,
             face = face,
             bold = bold,
             fgcolor = HEADER_FONT_COLOR,
             padding = 0,
         }
-        slot = {
-            widget = w,
-            raw_text = raw_text,
-            max_w = max_w,
-            fitted = fitted,
-            font_size = face.size,
-            bold = bold,
-            size = w:getSize(),
-        }
-        slots[slot_idx] = slot
-        return slot
     end
 
-    if slot.fitted ~= fitted or slot.font_size ~= face.size or slot.bold ~= bold then
+    if slot then
         slot.widget:free()
-        local w = TextWidget:new{
-            text = fitted,
-            face = face,
-            bold = bold,
-            fgcolor = HEADER_FONT_COLOR,
-            padding = 0,
-        }
         slot.widget = w
-        slot.fitted = fitted
+        slot.raw_text = raw_text
+        slot.max_w = max_w
         slot.font_size = face.size
         slot.bold = bold
         slot.size = w:getSize()
+        return slot
     end
-    slot.raw_text = raw_text
-    slot.max_w = max_w
+
+    slot = {
+        widget = w,
+        raw_text = raw_text,
+        max_w = max_w,
+        font_size = face.size,
+        bold = bold,
+        size = w:getSize(),
+    }
+    slots[slot_idx] = slot
     return slot
 end
 
@@ -574,74 +537,67 @@ local function trimUnusedSlots(cache, used_count)
 end
 
 local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pages, view)
-    local markers = h_settings.chapter_markers or "none"
-    local mode = h_settings.progress_bar_mode or "book"
-    local read_hex = h_settings.progress_bar_read_color or DEFAULT_PB_COLORS.read
-    local unread_hex = h_settings.progress_bar_unread_color or DEFAULT_PB_COLORS.unread
-    local marker_hex = h_settings.progress_bar_marker_color or DEFAULT_PB_COLORS.marker
+    local markers = h_settings.chapter_markers
+    local mode = h_settings.progress_bar_mode
+    local read_hex = h_settings.progress_bar_read_color
+    local unread_hex = h_settings.progress_bar_unread_color
+    local marker_hex = h_settings.progress_bar_marker_color
 
     local pb = cache.progress_bar
-    if not pb
-        or cache.pb_w ~= width
-        or cache.pb_h ~= height
-        or cache.pb_markers ~= markers
-        or cache.pb_mode ~= mode
-        or cache.pb_read ~= read_hex
-        or cache.pb_unread ~= unread_hex
-        or cache.pb_marker ~= marker_hex
-    then
-        if pb then
-            pb:free()
-        end
+    if not pb then
         pb = ProgressWidget:new{
             width = width,
             height = height,
             percentage = pct,
-            tick_width = Screen:scaleBySize(2),
             ticks = nil,
             last = nil,
         }
-        pb:updateStyle(false, height)
-        pb.tick_width = Screen:scaleBySize(2)
-        pb.fillcolor = parseColorOrDefault(read_hex, DEFAULT_PB_COLORS.read)
-        pb.bgcolor = parseColorOrDefault(unread_hex, DEFAULT_PB_COLORS.unread)
-        pb.bordercolor = parseColorOrDefault(marker_hex, DEFAULT_PB_COLORS.marker)
         cache.progress_bar = pb
-        cache.pb_w = width
-        cache.pb_h = height
-        cache.pb_markers = markers
-        cache.pb_mode = mode
-        cache.pb_read = read_hex
-        cache.pb_unread = unread_hex
-        cache.pb_marker = marker_hex
-        cache.toc_doc = nil
     end
 
-    local doc = view.ui and view.ui.document
-    if mode == "book" and markers ~= "none" and doc and doc.getToc then
-        if cache.toc_doc ~= doc or cache.toc_markers ~= markers or cache.toc_pages ~= pages then
-            local ok, toc = pcall(doc.getToc, doc)
-            local toc_count = (ok and type(toc) == "table") and #toc or 0
+    if cache.pb_h ~= height then
+        pb:updateStyle(false, height)
+        pb.tick_width = Screen:scaleBySize(2)
+        cache.pb_h = height
+    end
+    pb.width = width
+    if cache.pb_read ~= read_hex then
+        pb.fillcolor = parseColorOrDefault(read_hex, DEFAULT_PB_COLORS.read)
+        cache.pb_read = read_hex
+    end
+    if cache.pb_unread ~= unread_hex then
+        pb.bgcolor = parseColorOrDefault(unread_hex, DEFAULT_PB_COLORS.unread)
+        cache.pb_unread = unread_hex
+    end
+    if cache.pb_marker ~= marker_hex then
+        pb.bordercolor = parseColorOrDefault(marker_hex, DEFAULT_PB_COLORS.marker)
+        cache.pb_marker = marker_hex
+    end
+
+    local toc_mod = view.ui and view.ui.toc
+    if mode == "book" and markers ~= "none" and toc_mod then
+        if not toc_mod.toc and toc_mod.fillToc then
+            toc_mod:fillToc()
+        end
+        local toc = toc_mod.toc
+        if type(toc) == "table" and (cache.toc_table ~= toc or cache.toc_markers ~= markers or cache.toc_pages ~= pages) then
             local ticks = {}
-            if toc_count > 0 then
-                for i = 1, toc_count do
-                    local item = toc[i]
-                    if markers == "all" or (markers == "main" and item.depth == 1) then
-                        if type(item.page) == "number" and item.page > 0 and item.page <= pages then
-                            ticks[#ticks + 1] = item.page
-                        end
+            for i = 1, #toc do
+                local item = toc[i]
+                if markers == "all" or (markers == "main" and item.depth == 1) then
+                    if type(item.page) == "number" and item.page > 0 and item.page <= pages then
+                        ticks[#ticks + 1] = item.page
                     end
                 end
             end
             cache.toc_ticks = ticks
-            cache.toc_last = pages
-            cache.toc_doc = doc
+            cache.toc_table = toc
             cache.toc_markers = markers
             cache.toc_pages = pages
         end
-        if cache.toc_ticks and #cache.toc_ticks > 0 then
+        if type(toc) == "table" and cache.toc_ticks and #cache.toc_ticks > 0 then
             pb.ticks = cache.toc_ticks
-            pb.last = cache.toc_last
+            pb.last = pages
         else
             pb.ticks = nil
             pb.last = nil
@@ -653,29 +609,6 @@ local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pag
 
     pb:setPercentage(pct)
     return pb
-end
-
-local function ensureHeaderCache(view)
-    local cache = view._header_cache
-    if not cache then
-        cache = {
-            text_slots = {},
-            gen_cache = {},
-            group_texts = {},
-            group_has_title = {},
-            cur_items = {},
-            layout_tokens = {},
-        }
-        view._header_cache = cache
-    else
-        cache.text_slots = cache.text_slots or {}
-        cache.gen_cache = cache.gen_cache or {}
-        cache.group_texts = cache.group_texts or {}
-        cache.group_has_title = cache.group_has_title or {}
-        cache.cur_items = cache.cur_items or {}
-        cache.layout_tokens = cache.layout_tokens or {}
-    end
-    return cache
 end
 
 local function freeHeaderCache(view)
@@ -701,31 +634,20 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
     local cache = ensureHeaderCache(view)
 
     local screen_width = Screen:getWidth()
-    local font_size = h_settings.font_size or 14
-    local font_bold = h_settings.font_bold or false
-    local top_padding = h_settings.header_top_margin or 2
-    local side_margin = h_settings.header_side_margin or 10
-    local pb_margin = h_settings.header_bottom_margin or 2
+    local font_size = h_settings.font_size
+    local font_bold = h_settings.font_bold
+    local top_padding = h_settings.header_top_margin
+    local side_margin = h_settings.header_side_margin
+    local pb_margin = h_settings.header_bottom_margin
     local show_pb = h_settings.show_progress_bar
-    local pb_height = h_settings.progress_bar_height or 4
+    local pb_height = h_settings.progress_bar_height
 
     local gen_cache = cache.gen_cache
     for k in pairs(gen_cache) do
         gen_cache[k] = nil
     end
-    local items = h_settings.items
-    for i = 1, #items do
-        local key = items[i]
-        local meta = HEADER_ITEMS[key]
-        if meta and not meta.is_spacer and gen_cache[key] == nil then
-            local gen = GENERATORS[key]
-            if gen then
-                local ok, val = pcall(gen, view, h_settings)
-                gen_cache[key] = (ok and val) or ""
-            end
-        end
-    end
 
+    local items = h_settings.items
     local group_texts = cache.group_texts
     local group_has_title = cache.group_has_title
     local group_count = 0
@@ -736,9 +658,8 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
 
     for i = 1, #items do
         local key = items[i]
-        local meta = HEADER_ITEMS[key]
-        if meta then
-            if meta.is_spacer then
+        if HEADER_ITEMS[key] then
+            if key == "spacer" then
                 if cur_count > 0 then
                     group_count = group_count + 1
                     group_texts[group_count] = concat(cur_items, sep, 1, cur_count)
@@ -750,7 +671,17 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
                 group_texts[group_count] = false
                 group_has_title[group_count] = false
             else
-                local val = gen_cache[key] or ""
+                local val = gen_cache[key]
+                if val == nil then
+                    local gen = GENERATORS[key]
+                    if gen then
+                        local ok, res = pcall(gen, view, h_settings)
+                        val = (ok and res) or ""
+                    else
+                        val = ""
+                    end
+                    gen_cache[key] = val
+                end
                 if val ~= "" then
                     cur_count = cur_count + 1
                     cur_items[cur_count] = val
@@ -802,10 +733,7 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
             token_count = token_count + 1
             layout_tokens[token_count] = "spacer"
         else
-            local pct_limit = 48
-            if group_has_title[i] then
-                pct_limit = max(10, (h_settings.title_max_width or 100) - 5)
-            end
+            local pct_limit = group_has_title[i] and max(10, h_settings.title_max_width - 5) or 48
             local max_w = floor(avail_width * pct_limit / 100)
             local slot = getOrCreateTextSlot(cache, slot_idx + 1, g_text, max_w, face, font_bold)
             if slot then
@@ -841,35 +769,21 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
     local total_h = max_text_h + top_padding
 
     if show_pb and avail_width > 0 then
-        local pct = 0
-        local pageno = 1
-        local pages = 1
-        local mode = h_settings.progress_bar_mode or "book"
-        local footer = view.footer or (view.ui and view.ui.view and view.ui.view.footer)
+        local footer = getFooter(view)
+        local pageno = getCurrentPage(view)
+        local pages = getPageCount(view)
+        local pct = (footer and type(footer.percent_finished) == "number" and footer.percent_finished)
+            or (pageno / pages)
 
-        if footer then
-            pageno = (type(footer.pageno) == "number" and footer.pageno) or 1
-            pages = (type(footer.pages) == "number" and footer.pages > 0 and footer.pages) or getPageCount(view)
-            pct = (type(footer.percent_finished) == "number" and footer.percent_finished) or (pageno / pages)
-        else
-            pageno = (view.state and view.state.page) or 1
-            pages = getPageCount(view)
-            pct = pageno / pages
-        end
-
-        if mode == "chapter" and view.ui and view.ui.toc then
+        if h_settings.progress_bar_mode == "chapter" and view.ui and view.ui.toc then
             local done = view.ui.toc:getChapterPagesDone(pageno)
             local total = view.ui.toc:getChapterPageCount(pageno)
-            if done and total and total > 0 then
-                pct = (done + 1) / total
+            if total and total > 0 then
+                pct = (done and (done + 1) or pageno) / total
             end
         end
 
-        if pct < 0 then
-            pct = 0
-        elseif pct > 1 then
-            pct = 1
-        end
+        pct = min(1, max(0, pct))
 
         local pb = getOrUpdateProgressBar(cache, avail_width, pb_height, pct, h_settings, pages, view)
         local pb_size = pb:getSize()
@@ -879,7 +793,6 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
     end
 
     cache.last_h = total_h
-    cache.last_w = screen_width
     return total_h
 end
 
@@ -889,8 +802,8 @@ local _text_h_value = nil
 
 local function hasNonSpacerItem(items_list)
     for i = 1, #items_list do
-        local meta = HEADER_ITEMS[items_list[i]]
-        if meta and not meta.is_spacer then
+        local key = items_list[i]
+        if key ~= "spacer" and HEADER_ITEMS[key] then
             return true
         end
     end
@@ -992,6 +905,10 @@ local function dirtyHeaderStrip(view, item_a, item_b, item_c)
             or (item_c and hasItem(items, item_c))) then
         return
     end
+    local top = UIManager:getTopmostVisibleWidget()
+    if top and (top.covers_fullscreen or top.covers_header) then
+        return
+    end
     local dialog = view.dialog or (view.ui and view.ui.dialog)
     if dialog then
         local cache = view._header_cache
@@ -1009,35 +926,24 @@ local function dirtyHeaderStrip(view, item_a, item_b, item_c)
     end
 end
 
-local orig_ReaderView_onFrontlightStateChanged = ReaderView.onFrontlightStateChanged
-ReaderView.onFrontlightStateChanged = function(self, ...)
-    local res
-    if orig_ReaderView_onFrontlightStateChanged then
-        res = orig_ReaderView_onFrontlightStateChanged(self, ...)
+local function hookHeaderEvent(method, item_a, item_b, item_c)
+    local orig = ReaderView[method]
+    ReaderView[method] = function(self, ...)
+        local res
+        if orig then
+            res = orig(self, ...)
+        end
+        dirtyHeaderStrip(self, item_a, item_b, item_c)
+        return res
     end
-    dirtyHeaderStrip(self, "frontlight", "frontlight_warmth", "time")
-    return res
 end
 
-local orig_ReaderView_onCharging = ReaderView.onCharging
-ReaderView.onCharging = function(self, ...)
-    local res
-    if orig_ReaderView_onCharging then
-        res = orig_ReaderView_onCharging(self, ...)
-    end
-    dirtyHeaderStrip(self, "battery")
-    return res
-end
-
-local orig_ReaderView_onNotCharging = ReaderView.onNotCharging
-ReaderView.onNotCharging = function(self, ...)
-    local res
-    if orig_ReaderView_onNotCharging then
-        res = orig_ReaderView_onNotCharging(self, ...)
-    end
-    dirtyHeaderStrip(self, "battery")
-    return res
-end
+hookHeaderEvent("onFrontlightStateChanged", "frontlight", "frontlight_warmth", "time")
+hookHeaderEvent("onCharging", "battery")
+hookHeaderEvent("onNotCharging", "battery")
+hookHeaderEvent("onResume", "time", "battery", "wifi")
+hookHeaderEvent("onNetworkConnected", "wifi")
+hookHeaderEvent("onNetworkDisconnected", "wifi")
 
 local orig_CreDocument_setPageMargins = CreDocument.setPageMargins
 CreDocument.setPageMargins = function(self, left, top, right, bottom)
@@ -1064,442 +970,386 @@ ReaderDogear.updateDogearOffset = function(self)
 end
 
 -- Menu integration
+local function refreshView(menu)
+    if not (menu.ui and menu.ui.document) then
+        return
+    end
+    if menu.ui.typeset and menu.ui.document._header_reserved_h ~= getReservedHeaderHeight() then
+        menu.view.dogear:updateDogearOffset()
+        menu.ui:handleEvent(Event:new("SetPageMargins", menu.ui.typeset.unscaled_margins))
+    else
+        UIManager:setDirty(menu.ui.dialog, "ui")
+    end
+end
+
+local function applySetting(menu, s, menu_inst)
+    saveHeaderSettings(s, menu.view)
+    if menu_inst then
+        menu_inst:updateItems()
+    end
+    refreshView(menu)
+end
+
+local function createColorItem(menu, key, default_hex, label_fmt, title_txt)
+    return {
+        text_func = function()
+            return T(_(label_fmt), getHeaderSettings()[key])
+        end,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            local InputDialog = require("ui/widget/inputdialog")
+            local dlg
+            dlg = InputDialog:new{
+                title = _(title_txt),
+                input = s[key],
+                input_hint = "#RRGGBB",
+                buttons = {
+                    {
+                        {
+                            text = _("Cancel"),
+                            callback = function() UIManager:close(dlg) end,
+                        },
+                        {
+                            text = _("Reset to default"),
+                            callback = function()
+                                s[key] = default_hex
+                                applySetting(menu, s, menu_inst)
+                                UIManager:close(dlg)
+                            end,
+                        },
+                        {
+                            text = _("Save"),
+                            is_enter_default = true,
+                            callback = function()
+                                local raw = dlg:getInputText()
+                                local txt = normalizeHexColor(raw)
+                                if not txt then
+                                    if raw and raw:match("%S") then
+                                        local InfoMessage = require("ui/widget/infomessage")
+                                        UIManager:show(InfoMessage:new{
+                                            text = _("Invalid color format. Use #RGB or #RRGGBB."),
+                                        })
+                                    end
+                                    return
+                                end
+                                s[key] = txt
+                                applySetting(menu, s, menu_inst)
+                                UIManager:close(dlg)
+                            end,
+                        },
+                    },
+                },
+            }
+            UIManager:show(dlg)
+            dlg:onShowKeyboard()
+        end,
+        keep_menu_open = true,
+    }
+end
+
+local function createToggleItem(menu, text_str, key, separator)
+    return {
+        text = _(text_str),
+        separator = separator,
+        check_callback_updates_menu = true,
+        checked_func = function()
+            return getHeaderSettings()[key] == true
+        end,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            s[key] = not s[key]
+            applySetting(menu, s, menu_inst)
+        end,
+    }
+end
+
+local function createSpinItem(menu, opts)
+    return {
+        text_func = function()
+            return T(_(opts.label), getHeaderSettings()[opts.key])
+        end,
+        enabled_func = opts.enabled_func,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            local SpinWidget = require("ui/widget/spinwidget")
+            local sw = SpinWidget:new{
+                value = s[opts.key],
+                value_min = opts.min,
+                value_max = opts.max,
+                value_step = opts.step or 1,
+                value_hold_step = opts.hold_step or ((opts.step or 1) * 5),
+                title_text = _(opts.title),
+                info_text = opts.info and _(opts.info) or nil,
+                ok_text = _(opts.ok_text or "Set value"),
+                callback = function(spin)
+                    s[opts.key] = spin.value
+                    applySetting(menu, s, menu_inst)
+                end,
+            }
+            UIManager:show(sw)
+        end,
+        keep_menu_open = true,
+    }
+end
+
+local function createRadioItem(menu, text_str, key, val)
+    return {
+        text = _(text_str),
+        check_callback_updates_menu = true,
+        checked_func = function()
+            return getHeaderSettings()[key] == val
+        end,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            s[key] = val
+            applySetting(menu, s, menu_inst)
+        end,
+    }
+end
+
+local function makeItemToggle(menu, key, label)
+    return {
+        text = label,
+        check_callback_updates_menu = true,
+        checked_func = function()
+            return hasItem(getHeaderSettings().items, key)
+        end,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            toggleItem(s.items, key)
+            applySetting(menu, s, menu_inst)
+        end,
+    }
+end
+
+local function createItemsSelector(menu)
+    local sub = {}
+    for i = 1, #ITEMS_ORDER do
+        local key = ITEMS_ORDER[i]
+        local meta = HEADER_ITEMS[key]
+        if key == "spacer" then
+            sub[#sub + 1] = {
+                text_func = function()
+                    local s = getHeaderSettings()
+                    local cnt = 0
+                    for j = 1, #s.items do
+                        if s.items[j] == "spacer" then cnt = cnt + 1 end
+                    end
+                    return T(_("Dynamic filler (%1)"), cnt)
+                end,
+                sub_item_table = {
+                    {
+                        text = _("Add filler"),
+                        keep_menu_open = true,
+                        callback = function(menu_inst)
+                            local s = getHeaderSettings()
+                            s.items[#s.items + 1] = "spacer"
+                            applySetting(menu, s, menu_inst)
+                        end,
+                    },
+                    {
+                        text = _("Remove last filler"),
+                        keep_menu_open = true,
+                        enabled_func = function()
+                            return hasItem(getHeaderSettings().items, "spacer")
+                        end,
+                        callback = function(menu_inst)
+                            local s = getHeaderSettings()
+                            for j = #s.items, 1, -1 do
+                                if s.items[j] == "spacer" then
+                                    table.remove(s.items, j)
+                                    break
+                                end
+                            end
+                            applySetting(menu, s, menu_inst)
+                        end,
+                    },
+                    {
+                        text = _("Remove all fillers"),
+                        keep_menu_open = true,
+                        enabled_func = function()
+                            return hasItem(getHeaderSettings().items, "spacer")
+                        end,
+                        callback = function(menu_inst)
+                            local s = getHeaderSettings()
+                            local kept = {}
+                            for j = 1, #s.items do
+                                if s.items[j] ~= "spacer" then
+                                    kept[#kept + 1] = s.items[j]
+                                end
+                            end
+                            s.items = kept
+                            applySetting(menu, s, menu_inst)
+                        end,
+                    },
+                },
+            }
+        elseif meta.has_icon or key == "title" or key == "author" or key == "wifi" then
+            local item_sub = { makeItemToggle(menu, key, _("Enable/disable item")) }
+            if meta.has_icon then
+                item_sub[#item_sub + 1] = {
+                    text = key == "percentage" and _("Hide brackets") or _("Hide icon"),
+                    separator = true,
+                    check_callback_updates_menu = true,
+                    checked_func = function()
+                        return getHeaderSettings().hide_icons[key] == true
+                    end,
+                    callback = function(menu_inst)
+                        local s = getHeaderSettings()
+                        s.hide_icons[key] = not s.hide_icons[key]
+                        applySetting(menu, s, menu_inst)
+                    end,
+                }
+            elseif key == "title" then
+                item_sub[#item_sub + 1] = createSpinItem(menu, {
+                    key = "title_max_width",
+                    label = "Max width: %1%",
+                    title = "Maximum title width (% of original)",
+                    ok_text = "Set width",
+                    min = 10,
+                    max = 100,
+                    step = 1,
+                    hold_step = 5,
+                })
+            elseif key == "author" then
+                item_sub[#item_sub + 1] = createSpinItem(menu, {
+                    key = "author_max_count",
+                    label = "Max authors: %1",
+                    title = "Maximum number of authors to display",
+                    info = "If the book has more authors than this number, the rest will be replaced with 'et al.'",
+                    ok_text = "Set count",
+                    min = 1,
+                    max = 10,
+                    step = 1,
+                    hold_step = 1,
+                })
+            elseif key == "wifi" then
+                item_sub[#item_sub + 1] = createToggleItem(menu, "Show icon only when on", "wifi_on_only", true)
+            end
+            sub[#sub + 1] = {
+                text = meta.name,
+                checked_func = function()
+                    return hasItem(getHeaderSettings().items, key)
+                end,
+                sub_item_table = item_sub,
+            }
+        else
+            sub[#sub + 1] = makeItemToggle(menu, key, meta.name)
+        end
+    end
+
+    return {
+        text_func = function()
+            return T(_("Header items (%1)"), #getHeaderSettings().items)
+        end,
+        sub_item_table = sub,
+    }
+end
+
+local function createReorderMenu(menu)
+    return {
+        text = _("Arrange items"),
+        keep_menu_open = true,
+        enabled_func = function()
+            return #getHeaderSettings().items > 1
+        end,
+        callback = function()
+            local SortWidget = require("ui/widget/sortwidget")
+            local s = getHeaderSettings()
+            local item_table = {}
+            for i = 1, #s.items do
+                local key = s.items[i]
+                local meta = HEADER_ITEMS[key]
+                if meta then
+                    item_table[#item_table + 1] = { text = meta.name, label = key }
+                end
+            end
+            UIManager:show(SortWidget:new{
+                title = _("Arrange header items"),
+                item_table = item_table,
+                callback = function()
+                    local new_items = {}
+                    for i = 1, #item_table do
+                        new_items[i] = item_table[i].label
+                    end
+                    s.items = new_items
+                    applySetting(menu, s)
+                end,
+            })
+        end,
+    }
+end
+
+local function createSeparatorStyleSelector(menu)
+    local sep_items = {}
+    for i = 1, #SEPARATOR_STYLES do
+        local style = SEPARATOR_STYLES[i]
+        sep_items[#sep_items + 1] = {
+            text_func = function()
+                if style == "  " then
+                    return _("Double space")
+                elseif style == "custom" then
+                    return T(_("Custom: '%1'"), getHeaderSettings().custom_separator)
+                end
+                return style
+            end,
+            check_callback_updates_menu = true,
+            checked_func = function()
+                return getHeaderSettings().separator_style == i
+            end,
+            callback = function(menu_inst)
+                local s = getHeaderSettings()
+                s.separator_style = i
+                applySetting(menu, s, menu_inst)
+            end,
+        }
+    end
+    sep_items[#sep_items + 1] = {
+        text_func = function()
+            return T(_("Edit custom separator: '%1'"), getHeaderSettings().custom_separator)
+        end,
+        separator = true,
+        keep_menu_open = true,
+        callback = function(menu_inst)
+            local s = getHeaderSettings()
+            local InputDialog = require("ui/widget/inputdialog")
+            local dlg
+            dlg = InputDialog:new{
+                title = _("Enter custom separator"),
+                input = s.custom_separator,
+                buttons = {
+                    {
+                        {
+                            text = _("Cancel"),
+                            id = "close",
+                            callback = function() UIManager:close(dlg) end,
+                        },
+                        {
+                            text = _("Set separator"),
+                            is_enter_default = true,
+                            callback = function()
+                                s.custom_separator = dlg:getInputText() or ""
+                                UIManager:close(dlg)
+                                applySetting(menu, s, menu_inst)
+                            end,
+                        },
+                    },
+                },
+            }
+            UIManager:show(dlg)
+            dlg:onShowKeyboard()
+        end,
+    }
+    return {
+        text = _("Separator style"),
+        sub_item_table = sep_items,
+    }
+end
+
 local orig_ReaderMenu_setUpdateItemTable = ReaderMenu.setUpdateItemTable
 
 function ReaderMenu:setUpdateItemTable()
     local menu_order = require("ui/elements/reader_menu_order")
-    local SortWidget = require("ui/widget/sortwidget")
-
-    local function refreshView()
-        if not (self.ui and self.ui.document) then
-            return
-        end
-        if self.ui.typeset and self.ui.document._header_reserved_h ~= getReservedHeaderHeight() then
-            self.view.dogear:updateDogearOffset()
-            self.ui:handleEvent(Event:new("SetPageMargins", self.ui.typeset.unscaled_margins))
-        else
-            UIManager:setDirty(self.ui.dialog, "ui")
-        end
-    end
-
-    local function createColorItem(key, default_hex, label_fmt, title_txt)
-        return {
-            text_func = function()
-                local s = getHeaderSettings()
-                return T(_(label_fmt), s[key] or default_hex)
-            end,
-            callback = function(menu_inst)
-                local s = getHeaderSettings()
-                local InputDialog = require("ui/widget/inputdialog")
-                local dlg
-                dlg = InputDialog:new{
-                    title = _(title_txt),
-                    input = s[key] or default_hex,
-                    input_hint = "#RRGGBB",
-                    buttons = {
-                        {
-                            {
-                                text = _("Cancel"),
-                                callback = function() UIManager:close(dlg) end,
-                            },
-                            {
-                                text = _("Reset to default"),
-                                callback = function()
-                                    s[key] = default_hex
-                                    saveHeaderSettings(s, self.view)
-                                    menu_inst:updateItems()
-                                    refreshView()
-                                    UIManager:close(dlg)
-                                end,
-                            },
-                            {
-                                text = _("Save"),
-                                is_enter_default = true,
-                                callback = function()
-                                    local raw = dlg:getInputText()
-                                    local txt = normalizeHexColor(raw)
-                                    if not txt then
-                                        if raw and raw:match("%S") then
-                                            UIManager:show(require("ui/widget/infomessage"):new{
-                                                text = _("Invalid color format. Use #RGB or #RRGGBB."),
-                                            })
-                                        end
-                                        return
-                                    end
-                                    s[key] = txt
-                                    saveHeaderSettings(s, self.view)
-                                    menu_inst:updateItems()
-                                    refreshView()
-                                    UIManager:close(dlg)
-                                end,
-                            },
-                        },
-                    },
-                }
-                UIManager:show(dlg)
-                dlg:onShowKeyboard()
-            end,
-            keep_menu_open = true,
-        }
-    end
-
-    local function createToggleItem(text_str, key)
-        return {
-            text = _(text_str),
-            checked_func = function()
-                return getHeaderSettings()[key] == true
-            end,
-            callback = function(menu_inst)
-                local s = getHeaderSettings()
-                s[key] = not s[key]
-                saveHeaderSettings(s, self.view)
-                menu_inst:updateItems()
-                refreshView()
-            end,
-        }
-    end
-
-    local function createSpinItem(opts)
-        return {
-            text_func = function()
-                local s = getHeaderSettings()
-                return T(_(opts.label), s[opts.key] or opts.default)
-            end,
-            callback = function(menu_inst)
-                local s = getHeaderSettings()
-                local SpinWidget = require("ui/widget/spinwidget")
-                local sw = SpinWidget:new{
-                    value = s[opts.key] or opts.default,
-                    value_min = opts.min,
-                    value_max = opts.max,
-                    value_step = opts.step or 1,
-                    value_hold_step = opts.hold_step or ((opts.step or 1) * 5),
-                    title_text = _(opts.title),
-                    info_text = opts.info and _(opts.info) or nil,
-                    ok_text = _(opts.ok_text or "Set value"),
-                    callback = function(spin)
-                        s[opts.key] = spin.value
-                        saveHeaderSettings(s, self.view)
-                        menu_inst:updateItems()
-                        refreshView()
-                    end,
-                }
-                UIManager:show(sw)
-            end,
-            keep_menu_open = true,
-        }
-    end
-
-    local function createRadioItem(text_str, key, val)
-        return {
-            text = _(text_str),
-            checked_func = function()
-                return getHeaderSettings()[key] == val
-            end,
-            callback = function(menu_inst)
-                local s = getHeaderSettings()
-                s[key] = val
-                saveHeaderSettings(s, self.view)
-                menu_inst:updateItems()
-                refreshView()
-            end,
-        }
-    end
-
-    local function createItemsSelector()
-        local sub = {}
-        for i = 1, #ITEMS_ORDER do
-            local key = ITEMS_ORDER[i]
-            local meta = HEADER_ITEMS[key]
-            if key == "spacer" then
-                sub[#sub + 1] = {
-                    text_func = function()
-                        local s = getHeaderSettings()
-                        local cnt = 0
-                        for j = 1, #s.items do
-                            if s.items[j] == "spacer" then cnt = cnt + 1 end
-                        end
-                        return T(_("Dynamic filler (%1)"), cnt)
-                    end,
-                    sub_item_table = {
-                        {
-                            text = _("Add filler"),
-                            keep_menu_open = true,
-                            callback = function(menu_inst)
-                                local s = getHeaderSettings()
-                                s.items[#s.items + 1] = "spacer"
-                                saveHeaderSettings(s, self.view)
-                                menu_inst:updateItems()
-                                refreshView()
-                            end,
-                        },
-                        {
-                            text = _("Remove last filler"),
-                            keep_menu_open = true,
-                            enabled_func = function()
-                                return hasItem(getHeaderSettings().items, "spacer")
-                            end,
-                            callback = function(menu_inst)
-                                local s = getHeaderSettings()
-                                for j = #s.items, 1, -1 do
-                                    if s.items[j] == "spacer" then
-                                        table.remove(s.items, j)
-                                        break
-                                    end
-                                end
-                                saveHeaderSettings(s, self.view)
-                                menu_inst:updateItems()
-                                refreshView()
-                            end,
-                        },
-                        {
-                            text = _("Remove all fillers"),
-                            enabled_func = function()
-                                return hasItem(getHeaderSettings().items, "spacer")
-                            end,
-                            callback = function(menu_inst)
-                                local s = getHeaderSettings()
-                                local kept = {}
-                                for j = 1, #s.items do
-                                    if s.items[j] ~= "spacer" then
-                                        kept[#kept + 1] = s.items[j]
-                                    end
-                                end
-                                s.items = kept
-                                saveHeaderSettings(s, self.view)
-                                menu_inst:updateItems()
-                                refreshView()
-                            end,
-                        },
-                    },
-                }
-            else
-                local has_icon_toggle = (key == "time" or key == "battery" or key == "percentage"
-                    or key == "pages_left_book" or key == "pages_left" or key == "chapter_progress"
-                    or key == "book_time_to_read" or key == "chapter_time_to_read"
-                    or key == "frontlight" or key == "frontlight_warmth"
-                    or key == "mem_usage" or key == "bookmark_count")
-
-                if has_icon_toggle or key == "title" or key == "author" then
-                    local item_sub = {
-                        {
-                            text = _("Enable/disable item"),
-                            checked_func = function()
-                                return hasItem(getHeaderSettings().items, key)
-                            end,
-                            callback = function(menu_inst)
-                                local s = getHeaderSettings()
-                                toggleItem(s.items, key)
-                                saveHeaderSettings(s, self.view)
-                                menu_inst:updateItems()
-                                refreshView()
-                            end,
-                        },
-                    }
-                    if has_icon_toggle then
-                        item_sub[#item_sub + 1] = {
-                            text = key == "percentage" and _("Hide brackets") or _("Hide icon"),
-                            separator = true,
-                            checked_func = function()
-                                return getHeaderSettings().hide_icons[key] == true
-                            end,
-                            callback = function(menu_inst)
-                                local s = getHeaderSettings()
-                                s.hide_icons[key] = not s.hide_icons[key]
-                                saveHeaderSettings(s, self.view)
-                                menu_inst:updateItems()
-                                refreshView()
-                            end,
-                        }
-                    end
-                    if key == "title" then
-                        item_sub[#item_sub + 1] = createSpinItem{
-                            key = "title_max_width",
-                            default = 100,
-                            label = "Max width: %1%",
-                            title = "Maximum title width (% of original)",
-                            ok_text = "Set width",
-                            min = 10,
-                            max = 100,
-                            step = 1,
-                            hold_step = 5,
-                        }
-                    elseif key == "author" then
-                        item_sub[#item_sub + 1] = createSpinItem{
-                            key = "author_max_count",
-                            default = 2,
-                            label = "Max authors: %1",
-                            title = "Maximum number of authors to display",
-                            info = "If the book has more authors than this number, the rest will be replaced with 'et al.'",
-                            ok_text = "Set count",
-                            min = 1,
-                            max = 10,
-                            step = 1,
-                            hold_step = 1,
-                        }
-                    end
-                    sub[#sub + 1] = {
-                        text = meta.name,
-                        checked_func = function()
-                            return hasItem(getHeaderSettings().items, key)
-                        end,
-                        sub_item_table = item_sub,
-                    }
-                elseif key == "wifi" then
-                    sub[#sub + 1] = {
-                        text = meta.name,
-                        checked_func = function()
-                            return hasItem(getHeaderSettings().items, key)
-                        end,
-                        sub_item_table = {
-                            {
-                                text = _("Enable/disable item"),
-                                checked_func = function()
-                                    return hasItem(getHeaderSettings().items, key)
-                                end,
-                                callback = function(menu_inst)
-                                    local s = getHeaderSettings()
-                                    toggleItem(s.items, key)
-                                    saveHeaderSettings(s, self.view)
-                                    menu_inst:updateItems()
-                                    refreshView()
-                                end,
-                            },
-                            (function()
-                                local t = createToggleItem("Show icon only when on", "wifi_on_only")
-                                t.separator = true
-                                return t
-                            end)(),
-                        },
-                    }
-                else
-                    sub[#sub + 1] = {
-                        text = meta.name,
-                        checked_func = function()
-                            return hasItem(getHeaderSettings().items, key)
-                        end,
-                        callback = function(menu_inst)
-                            local s = getHeaderSettings()
-                            toggleItem(s.items, key)
-                            saveHeaderSettings(s, self.view)
-                            menu_inst:updateItems()
-                            refreshView()
-                        end,
-                    }
-                end
-            end
-        end
-
-        return {
-            text_func = function()
-                return T(_("Header items (%1)"), #getHeaderSettings().items)
-            end,
-            sub_item_table = sub,
-        }
-    end
-
-    local function createReorderMenu()
-        return {
-            text = _("Arrange items"),
-            keep_menu_open = true,
-            enabled_func = function()
-                return #getHeaderSettings().items > 1
-            end,
-            callback = function()
-                local s = getHeaderSettings()
-                local item_table = {}
-                for i = 1, #s.items do
-                    local key = s.items[i]
-                    local meta = HEADER_ITEMS[key]
-                    if meta then
-                        item_table[#item_table + 1] = { text = meta.name, label = key }
-                    end
-                end
-                UIManager:show(SortWidget:new{
-                    title = _("Arrange header items"),
-                    item_table = item_table,
-                    callback = function()
-                        local new_items = {}
-                        for i = 1, #item_table do
-                            new_items[i] = item_table[i].label
-                        end
-                        s.items = new_items
-                        saveHeaderSettings(s, self.view)
-                        refreshView()
-                    end,
-                })
-            end,
-        }
-    end
-
-    local function createSeparatorStyleSelector()
-        local sep_items = {}
-        for i = 1, #SEPARATOR_STYLES do
-            local style = SEPARATOR_STYLES[i]
-            sep_items[#sep_items + 1] = {
-                text_func = function()
-                    if style == "  " then
-                        return _("Double space")
-                    elseif style == "custom" then
-                        return T(_("Custom: '%1'"), getHeaderSettings().custom_separator)
-                    end
-                    return style
-                end,
-                checked_func = function()
-                    return getHeaderSettings().separator_style == i
-                end,
-                callback = function(menu_inst)
-                    local s = getHeaderSettings()
-                    s.separator_style = i
-                    saveHeaderSettings(s, self.view)
-                    menu_inst:updateItems()
-                    refreshView()
-                end,
-            }
-        end
-        sep_items[#sep_items + 1] = {
-            text_func = function()
-                return T(_("Edit custom separator: '%1'"), getHeaderSettings().custom_separator)
-            end,
-            separator = true,
-            keep_menu_open = true,
-            callback = function(menu_inst)
-                local s = getHeaderSettings()
-                local InputDialog = require("ui/widget/inputdialog")
-                local dlg
-                dlg = InputDialog:new{
-                    title = _("Enter custom separator"),
-                    input = s.custom_separator,
-                    buttons = {
-                        {
-                            {
-                                text = _("Cancel"),
-                                id = "close",
-                                callback = function() UIManager:close(dlg) end,
-                            },
-                            {
-                                text = _("Set separator"),
-                                is_enter_default = true,
-                                callback = function()
-                                    s.custom_separator = dlg:getInputText() or ""
-                                    saveHeaderSettings(s, self.view)
-                                    UIManager:close(dlg)
-                                    menu_inst:updateItems()
-                                    refreshView()
-                                end,
-                            },
-                        },
-                    },
-                }
-                UIManager:show(dlg)
-                dlg:onShowKeyboard()
-            end,
-        }
-        return {
-            text = _("Separator style"),
-            sub_item_table = sep_items,
-        }
-    end
 
     if not hasItem(menu_order.setting, "header_toggle") then
         table.insert(menu_order.setting, "----------------------------")
@@ -1507,33 +1357,20 @@ function ReaderMenu:setUpdateItemTable()
         table.insert(menu_order.setting, "header_settings")
     end
 
-    self.menu_items.header_toggle = {
-        text = _("Show header"),
-        checked_func = function()
-            return getHeaderSettings().enabled == true
-        end,
-        callback = function(menu_inst)
-            local s = getHeaderSettings()
-            s.enabled = not s.enabled
-            saveHeaderSettings(s, self.view)
-            menu_inst:updateItems()
-            refreshView()
-        end,
-    }
+    self.menu_items.header_toggle = createToggleItem(self, "Show header", "enabled")
 
     self.menu_items.header_settings = {
         text = _("Header"),
         sub_item_table = {
-            createItemsSelector(),
-            createReorderMenu(),
-            createSeparatorStyleSelector(),
+            createItemsSelector(self),
+            createReorderMenu(self),
+            createSeparatorStyleSelector(self),
             {
                 text = _("Font settings"),
                 separator = true,
                 sub_item_table = {
-                    createSpinItem{
+                    createSpinItem(self, {
                         key = "font_size",
-                        default = 14,
                         label = "Font size: %1",
                         title = "Header font size",
                         ok_text = "Set size",
@@ -1541,17 +1378,16 @@ function ReaderMenu:setUpdateItemTable()
                         max = 36,
                         step = 1,
                         hold_step = 2,
-                    },
-                    createToggleItem("Bold font", "font_bold"),
+                    }),
+                    createToggleItem(self, "Bold font", "font_bold"),
                 },
             },
             {
                 text = _("Margins"),
                 separator = true,
                 sub_item_table = {
-                    createSpinItem{
+                    createSpinItem(self, {
                         key = "header_top_margin",
-                        default = 2,
                         label = "Top margin: %1",
                         title = "Header top margin",
                         ok_text = "Set margin",
@@ -1559,28 +1395,23 @@ function ReaderMenu:setUpdateItemTable()
                         max = 20,
                         step = 1,
                         hold_step = 2,
-                    },
-                    createToggleItem("Follow book margins", "follow_book_margins"),
-                    (function()
-                        local sp = createSpinItem{
-                            key = "header_side_margin",
-                            default = 10,
-                            label = "Side margins: %1",
-                            title = "Header side margins (left & right)",
-                            ok_text = "Set margins",
-                            min = 0,
-                            max = 50,
-                            step = 1,
-                            hold_step = 5,
-                        }
-                        sp.enabled_func = function()
+                    }),
+                    createToggleItem(self, "Follow book margins", "follow_book_margins"),
+                    createSpinItem(self, {
+                        key = "header_side_margin",
+                        label = "Side margins: %1",
+                        title = "Header side margins (left & right)",
+                        ok_text = "Set margins",
+                        min = 0,
+                        max = 50,
+                        step = 1,
+                        hold_step = 5,
+                        enabled_func = function()
                             return not getHeaderSettings().follow_book_margins
-                        end
-                        return sp
-                    end)(),
-                    createSpinItem{
+                        end,
+                    }),
+                    createSpinItem(self, {
                         key = "header_bottom_margin",
-                        default = 2,
                         label = "Progress bar top margin: %1",
                         title = "Margin between items and progress bar",
                         ok_text = "Set margin",
@@ -1588,51 +1419,47 @@ function ReaderMenu:setUpdateItemTable()
                         max = 20,
                         step = 1,
                         hold_step = 2,
-                    },
+                    }),
                 },
             },
             {
                 text = _("Progress bar"),
                 separator = true,
                 sub_item_table = {
-                    createToggleItem("Show progress bar", "show_progress_bar"),
-                    (function()
-                        local sp = createSpinItem{
-                            key = "progress_bar_height",
-                            default = 4,
-                            label = "Bar height: %1",
-                            title = "Progress bar height",
-                            ok_text = "Set height",
-                            min = 1,
-                            max = 20,
-                            step = 1,
-                            hold_step = 2,
-                        }
-                        sp.enabled_func = function()
+                    createToggleItem(self, "Show progress bar", "show_progress_bar"),
+                    createSpinItem(self, {
+                        key = "progress_bar_height",
+                        label = "Bar height: %1",
+                        title = "Progress bar height",
+                        ok_text = "Set height",
+                        min = 1,
+                        max = 20,
+                        step = 1,
+                        hold_step = 2,
+                        enabled_func = function()
                             return getHeaderSettings().show_progress_bar == true
-                        end
-                        return sp
-                    end)(),
+                        end,
+                    }),
                     {
                         text = _("Progress bar mode"),
                         enabled_func = function()
                             return getHeaderSettings().show_progress_bar == true
                         end,
                         sub_item_table = {
-                            createRadioItem("Whole book", "progress_bar_mode", "book"),
-                            createRadioItem("Current chapter", "progress_bar_mode", "chapter"),
+                            createRadioItem(self, "Whole book", "progress_bar_mode", "book"),
+                            createRadioItem(self, "Current chapter", "progress_bar_mode", "chapter"),
                         },
                     },
                     {
                         text = _("Chapter markers"),
                         enabled_func = function()
                             local s = getHeaderSettings()
-                            return s.show_progress_bar and (s.progress_bar_mode or "book") == "book"
+                            return s.show_progress_bar and s.progress_bar_mode == "book"
                         end,
                         sub_item_table = {
-                            createRadioItem("None", "chapter_markers", "none"),
-                            createRadioItem("Main chapters only", "chapter_markers", "main"),
-                            createRadioItem("All chapters", "chapter_markers", "all"),
+                            createRadioItem(self, "None", "chapter_markers", "none"),
+                            createRadioItem(self, "Main chapters only", "chapter_markers", "main"),
+                            createRadioItem(self, "All chapters", "chapter_markers", "all"),
                         },
                     },
                     {
@@ -1641,9 +1468,9 @@ function ReaderMenu:setUpdateItemTable()
                             return getHeaderSettings().show_progress_bar == true
                         end,
                         sub_item_table = {
-                            createColorItem("progress_bar_read_color", DEFAULT_PB_COLORS.read, "Read portion: %1", "Hex color for read portion (#RRGGBB)"),
-                            createColorItem("progress_bar_unread_color", DEFAULT_PB_COLORS.unread, "Unread portion: %1", "Hex color for unread portion (#RRGGBB)"),
-                            createColorItem("progress_bar_marker_color", DEFAULT_PB_COLORS.marker, "Chapter marker: %1", "Hex color for chapter markers (#RRGGBB)"),
+                            createColorItem(self, "progress_bar_read_color", DEFAULT_PB_COLORS.read, "Read portion: %1", "Hex color for read portion (#RRGGBB)"),
+                            createColorItem(self, "progress_bar_unread_color", DEFAULT_PB_COLORS.unread, "Unread portion: %1", "Hex color for unread portion (#RRGGBB)"),
+                            createColorItem(self, "progress_bar_marker_color", DEFAULT_PB_COLORS.marker, "Chapter marker: %1", "Hex color for chapter markers (#RRGGBB)"),
                             {
                                 text = _("Reset all to default"),
                                 separator = true,
@@ -1653,9 +1480,7 @@ function ReaderMenu:setUpdateItemTable()
                                     s.progress_bar_read_color = DEFAULT_PB_COLORS.read
                                     s.progress_bar_unread_color = DEFAULT_PB_COLORS.unread
                                     s.progress_bar_marker_color = DEFAULT_PB_COLORS.marker
-                                    saveHeaderSettings(s, self.view)
-                                    menu_inst:updateItems()
-                                    refreshView()
+                                    applySetting(self, s, menu_inst)
                                 end,
                             },
                         },
