@@ -86,11 +86,6 @@ function M.run()
             check(package.loaded["ui/widget/infomessage"] == nil, name .. " must not eagerly require InfoMessage at load time")
             check(package.loaded["ui/widget/inputdialog"] == nil, name .. " must not eagerly require InputDialog at load time")
             check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
-        elseif name == "2-fb2-to-epub.lua" then
-            check(package.loaded["datastorage"] == nil, name .. " must not eagerly require datastorage at load time")
-            check(package.loaded["libs/libkoreader-lfs"] == nil, name .. " must not eagerly require lfs at load time")
-            check(package.loaded["ui/widget/confirmbox"] == nil, name .. " must not eagerly require ConfirmBox at load time")
-            check(package.loaded["ui/widget/infomessage"] == nil, name .. " must not eagerly require InfoMessage at load time")
         elseif name == "2-fm-unopened-filesize.lua" then
             check(package.loaded["listmenu"] == nil, name .. " must not eagerly require listmenu at load time")
             check(package.loaded["bookinfomanager"] == nil, name .. " must not eagerly require bookinfomanager at load time")

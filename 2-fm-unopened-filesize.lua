@@ -18,10 +18,13 @@ local function patchCoverBrowser()
     end
 
     local pending_size
+    local pending_item
 
     local function textWidgetNew(_, o)
-        if pending_size and o and o.text == "" then
+        if pending_size and pending_item and pending_item.bookinfo_found and o and o.text == "" then
             o.text = pending_size
+            pending_size = nil
+            pending_item = nil
         end
         return TextWidget:new(o)
     end
@@ -31,23 +34,23 @@ local function patchCoverBrowser()
 
     local orig_update = ListMenuItem.update
     local function wrappedUpdate(self, ...)
+        pending_size = nil
+        pending_item = nil
         local entry = self.entry
         local size = entry and (entry.is_file or entry.file) and entry.attr and entry.attr.size
         if size then
             local size_str = util.getFriendlySize(size)
-            local already_shown = size_str
-                and not BookInfoManager:getSetting("hide_file_info")
+            local already_shown = not BookInfoManager:getSetting("hide_file_info")
                 and self.mandatory
                 and self.mandatory:sub(-#size_str) == size_str
-            if size_str and not already_shown then
+            if not already_shown then
                 pending_size = size_str
+                pending_item = self
             end
         end
-        local ok, err = pcall(orig_update, self, ...)
+        orig_update(self, ...)
         pending_size = nil
-        if not ok then
-            error(err, 0)
-        end
+        pending_item = nil
     end
     ListMenuItem.update = wrappedUpdate
 end

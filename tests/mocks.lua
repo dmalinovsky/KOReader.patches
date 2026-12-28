@@ -684,6 +684,13 @@ function M.reset(opts)
                 end
                 return res
             end,
+            shell_escape = function(args)
+                local res = {}
+                for _, arg in ipairs(args) do
+                    res[#res + 1] = "'" .. tostring(arg):gsub("'", "'\\''") .. "'"
+                end
+                return table.concat(res, " ")
+            end,
         }
     end
 
@@ -941,6 +948,17 @@ function M.reset(opts)
 
     local input_obj = {
         adjust_hooks = {},
+        event_map = {
+            [-25] = "RPgFwd",
+            [-24] = "RPgBack",
+            [104] = "LPgFwd",
+            [35] = "SleepCover",
+            [116] = "Power",
+        },
+        event_map_adapter = {
+            SleepCover = function() end,
+        },
+        fake_event_set = {},
     }
     function input_obj:registerEventAdjustHook(fn, params)
         table.insert(self.adjust_hooks, { fn = fn, params = params })
@@ -1425,10 +1443,16 @@ function M.reset(opts)
             if self.entry._fail_update then
                 error("simulated ListMenuItem:update failure")
             end
+            self.bookinfo_found = not self.entry._bookinfo_not_found
             local wright_items = {}
             if not BookInfoManager:getSetting("hide_file_info") then
-                local filetype = (self.entry.path or self.entry.file or ""):match("%.([^./]+)$") or ""
-                local fileinfo_str = filetype .. "  " .. (self.mandatory or "")
+                local fileinfo_str
+                if self.entry._empty_fileinfo then
+                    fileinfo_str = ""
+                else
+                    local filetype = (self.entry.path or self.entry.file or ""):match("%.([^./]+)$") or ""
+                    fileinfo_str = filetype .. "  " .. (self.mandatory or "")
+                end
                 local wfileinfo = TextWidget:new{
                     text = fileinfo_str,
                     face = Font:getFace("cfont", 14),

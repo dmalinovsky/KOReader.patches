@@ -201,8 +201,16 @@ local function readFb2FromZip(filepath)
     return content, entry_path
 end
 
+local function isUtf8Xml(xml)
+    local head = xml:sub(1, 512)
+    local enc = head:match("<%?xml[^>]*encoding%s*=%s*[\"']([^\"']+)[\"']")
+    if not enc then
+        return true
+    end
+    return enc:lower():gsub("[%s_%-]", "") == "utf8"
+end
+
 local function writeZipFileAtomic(filepath, new_content, target_entry_path)
-    local dir = filepath:match("^(.*)[/\\][^/\\]+$") or "."
     local tmp_path = filepath .. ".subtitle.tmp"
     local reader = Archiver.Reader:new()
     if not reader:open(filepath) then
@@ -233,8 +241,8 @@ local function writeZipFileAtomic(filepath, new_content, target_entry_path)
         end
     end
     reader:close()
-    local closed_ok = writer:close()
-    if not ok or closed_ok == false then
+    writer:close()
+    if not ok then
         os.remove(tmp_path)
         return false, err_msg or "Failed to finalize archive"
     end
@@ -243,7 +251,7 @@ local function writeZipFileAtomic(filepath, new_content, target_entry_path)
         os.remove(tmp_path)
         return false, mv_err or "Failed to replace archive"
     end
-    ffiutil.fsyncDirectory(dir)
+    ffiutil.fsyncDirectory(filepath)
     return true
 end
 
@@ -264,6 +272,10 @@ local function applyConversion(ui, target_text)
     if not xml then
         logger.err("fb2-mark-subtitle:", read_err, filepath)
         showToast(_("Failed to read FB2 file"))
+        return
+    end
+    if not isUtf8Xml(xml) then
+        showToast(_("Only UTF-8 FB2 files are supported"))
         return
     end
 
@@ -292,12 +304,7 @@ local function applyConversion(ui, target_text)
         end
     end
 
-    if ui.reloadDocument then
-        ui:reloadDocument(afterClose, nil, afterOpen)
-    else
-        afterClose()
-        afterOpen()
-    end
+    ui:reloadDocument(afterClose, nil, afterOpen)
 end
 
 local function normalizeSelection(raw)
@@ -343,9 +350,7 @@ local function showSubtitleDialog(ui, initial_text)
         },
     }
     UIManager:show(dlg)
-    if dlg.onShowKeyboard then
-        dlg:onShowKeyboard()
-    end
+    dlg:onShowKeyboard()
 end
 
 local orig_ReaderHighlight_init = ReaderHighlight.init
@@ -363,9 +368,7 @@ ReaderHighlight.init = function(self)
             callback = function()
                 local selected = normalizeSelection(this.selected_text and this.selected_text.text)
                 local ui = this.ui
-                if this.onClose then
-                    this:onClose()
-                end
+                this:onClose()
                 if selected then
                     showSubtitleDialog(ui, selected)
                 end

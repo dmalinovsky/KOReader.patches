@@ -1,33 +1,18 @@
 local FileManager = require("apps/filemanager/filemanager")
 local UIManager = require("ui/uimanager")
+local DataStorage = require("datastorage")
+local ConfirmBox = require("ui/widget/confirmbox")
+local InfoMessage = require("ui/widget/infomessage")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
+local util = require("util")
 local _ = require("gettext")
 
 local TOAST_TIMEOUT_S = 2
 
-local ConfirmBox
-local InfoMessage
-local lfs
-local logger
-local fbc_bin
-local fbc_cfg
-
-local function loadRuntimeDeps()
-    if lfs then
-        return
-    end
-    local DataStorage = require("datastorage")
-    ConfirmBox = require("ui/widget/confirmbox")
-    InfoMessage = require("ui/widget/infomessage")
-    lfs = require("libs/libkoreader-lfs")
-    logger = require("logger")
-    local data_dir = DataStorage:getDataDir()
-    fbc_bin = data_dir .. "/bin/fbc"
-    fbc_cfg = data_dir .. "/bin/fbc.yaml"
-end
-
-local function shellQuote(s)
-    return "'" .. s:gsub("'", "'\\''") .. "'"
-end
+local data_dir = DataStorage:getDataDir()
+local fbc_bin = data_dir .. "/bin/fbc"
+local fbc_cfg = data_dir .. "/bin/fbc.yaml"
 
 local function fb2ToEpubTarget(file)
     local lower = file:lower()
@@ -46,28 +31,27 @@ local function showToast(text)
 end
 
 local function runConvert(status_msg, src_path, out_path)
-    local parts = { shellQuote(fbc_bin) }
+    local parts = { util.shell_escape({ fbc_bin }) }
     if lfs.attributes(fbc_cfg, "mode") == "file" then
         parts[#parts + 1] = "-c"
-        parts[#parts + 1] = shellQuote(fbc_cfg)
+        parts[#parts + 1] = util.shell_escape({ fbc_cfg })
     end
     -- Overwrite is already confirmed above; non-overwrite mode in fb2cng calls
     -- renameat2(RENAME_NOREPLACE) + hardlink fallback, which fails on FAT32.
     parts[#parts + 1] = "convert --to epub3 --overwrite -o"
-    parts[#parts + 1] = shellQuote(out_path)
-    parts[#parts + 1] = shellQuote(src_path)
+    parts[#parts + 1] = util.shell_escape({ out_path, src_path })
     parts[#parts + 1] = ">/dev/null"
 
     local cmd = table.concat(parts, " ")
     local ret = os.execute(cmd)
     local out_exists = lfs.attributes(out_path, "mode") == "file"
-    local ok = (ret == 0 or ret == true) and out_exists
+    local ok = ret == 0 and out_exists
     if not ok then
         logger.err("fb2-to-epub: conversion failed:", "ret=" .. tostring(ret), "out_exists=" .. tostring(out_exists), "cmd=" .. cmd)
     end
 
     UIManager:close(status_msg)
-    if ok then
+    if ok and FileManager.instance then
         FileManager.instance:onRefresh()
     end
     showToast(ok and _("Converted to EPUB") or _("EPUB conversion failed"))
@@ -80,7 +64,6 @@ local function startConvert(src_path, out_path)
 end
 
 local function onConvertSelected(src_path, out_path)
-    loadRuntimeDeps()
     UIManager:close(FileManager.getMenuInstance().file_dialog)
     if lfs.attributes(fbc_bin, "mode") ~= "file" then
         logger.err("fb2-to-epub: fbc binary not found:", fbc_bin)

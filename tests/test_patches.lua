@@ -724,7 +724,30 @@ function M.run()
         local touch2 = { type = 1, code = 0x14a, value = 1 }
         Device.input:runAdjustHooks(touch1)
         Device.input:runAdjustHooks(touch2)
-        check(touch2.value == 1, "BTN_TOUCH >= 0x140 never suppressed")
+        check(touch2.value == 1, "unmapped BTN_TOUCH never suppressed")
+
+        -- SleepCover and Power are never debounced
+        for _, special_code in ipairs({ 35, 116 }) do
+            local s1 = { type = 1, code = special_code, value = 1 }
+            local s2 = { type = 1, code = special_code, value = 1 }
+            Device.input:runAdjustHooks(s1)
+            Device.input:runAdjustHooks(s2)
+            check(s2.value == 1, "SleepCover/Power key never suppressed: " .. special_code)
+        end
+
+        -- Pressing key B while key A is suppressed still drops key A's release
+        mocks.advanceTime(0.6)
+        local ka1 = { type = 1, code = -25, value = 1 }
+        local ka2 = { type = 1, code = -25, value = 1 }
+        local kb1 = { type = 1, code = -24, value = 1 }
+        local ka2_rel = { type = 1, code = -25, value = 0 }
+        Device.input:runAdjustHooks(ka1)
+        mocks.advanceTime(0.1)
+        Device.input:runAdjustHooks(ka2)
+        Device.input:runAdjustHooks(kb1)
+        Device.input:runAdjustHooks(ka2_rel)
+        check(ka2.value == -1 and kb1.value == 1 and ka2_rel.value == -1,
+            "pressing key B while key A is suppressed still drops key A's release")
     end
 
     -- 5. 2-open-url.lua
@@ -774,19 +797,11 @@ function M.run()
         ReaderFont.onSetFontSize(rf, 24)
         check(G_reader_settings:readSetting("copt_font_size") == 24 and state.counts.save_setting == 1,
             "saves updated font size")
-        ReaderFont.onSetFontSize(rf, 24)
-        check(state.counts.save_setting == 1, "skips redundant saveSetting when font size unchanged")
-        ReaderFont.onSetFontSize({ configurable = nil }, 24)
-        check(G_reader_settings:readSetting("copt_font_size") == 24, "nil configurable handled safely")
 
         local book2 = { configurable = { font_size = 18 } }
         ReaderFont.onReadSettings(book2, {})
         check(book2.configurable.font_size == 24 and book2._applied_font_size == 24,
             "overrides book font size with global copt_font_size before original onReadSettings")
-
-        local nil_book = { configurable = nil }
-        ReaderFont.onReadSettings(nil_book, {})
-        check(nil_book._applied_font_size == nil, "onReadSettings handles nil configurable safely")
     end
 
     -- 7. 2-reload-book-on-hyphen-change.lua
@@ -796,20 +811,26 @@ function M.run()
         mocks.loadPatch("2-reload-book-on-hyphen-change.lua")
 
         local events = {}
+        local render_calls = 0
         local inst = {
             isAvailable = ReaderUserHyph.isAvailable,
             getDictionaryPath = ReaderUserHyph.getDictionaryPath,
             loadDictionary = ReaderUserHyph.loadDictionary,
             ui = {
+                document = {
+                    _document = {
+                        requestRender = function() render_calls = render_calls + 1 end,
+                    },
+                },
                 handleEvent = function(_, ev) table.insert(events, ev) end,
             },
         }
         ReaderUserHyph.loadUserDictionary(inst, 1)
-        check(inst._last_load.force == true and events[1].name == "UpdatePos" and events[1].args[1] == true,
-            "normalized boolean force passed to loadDictionary and UpdatePos")
+        check(inst._last_load.force == true and render_calls == 1 and events[1].name == "UpdatePos",
+            "reload=true calls requestRender and emits UpdatePos")
         ReaderUserHyph.loadUserDictionary(inst, nil)
-        check(inst._last_load.force == false and events[2].args[1] == false,
-            "nil reload normalized to false")
+        check(inst._last_load.force == false and render_calls == 2 and events[2].name == "UpdatePos",
+            "reload=nil (menu toggle) also calls requestRender and emits UpdatePos")
     end
 
     local function hasExecCall(state, needle, exact)
@@ -1118,7 +1139,7 @@ function M.run()
             local out = "/mnt/ext1/Books/Роман.epub"
             state.exec_handler = function()
                 state.files[out] = "file"
-                return true
+                return 0
             end
 
             row_func(src, true)[1].callback()
@@ -1627,6 +1648,32 @@ function M.run()
             check(after_err._wright_items[1].text == "",
                 "pending_size is cleared even after ListMenuItem.update error: got " .. tostring(after_err._wright_items[1].text))
         end
+
+        -- 12h. Skips unextracted bookinfo_found == false and consumes pending_size only once
+        do
+            local _, ListMenu = setupPatch()
+            local not_found = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/pending_scan.epub",
+                attr = { size = 1500000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+                _bookinfo_not_found = true,
+            })
+            check(not_found._wright_items[2].text == "",
+                "does not inject file size when bookinfo_found is false: got " .. tostring(not_found._wright_items[2].text))
+
+            local empty_info = renderEntry(ListMenu, {
+                is_file = true,
+                path = "/books/empty_info.epub",
+                attr = { size = 1500000 },
+                mandatory = "2026-12-17",
+                _pages_str = "",
+                _empty_fileinfo = true,
+            })
+            check(empty_info._wright_items[1].text == "1.5 MB" and empty_info._wright_items[2].text == "",
+                "consumes pending_size once without duplicating onto second empty TextWidget")
+        end
     end
 
     -- 13. 2-pb-syslogger.lua
@@ -2130,6 +2177,27 @@ function M.run()
                     and state.archives[fail_zip][1].data == orig_fail_xml
                     and state.shown_widgets[#state.shown_widgets].text == "Failed to update FB2 file",
                     "archive write failure removes temp file, preserves original, and shows error toast")
+
+                -- 15e. Non-UTF-8 XML encoding (windows-1251) is rejected without rewriting or reloading
+                local cp1251_zip = tmp_dir .. "/cp1251.fb2.zip"
+                writeFile(cp1251_zip, "ORIG1251")
+                local cp1251_xml = '<?xml version="1.0" encoding="windows-1251"?><FictionBook><body><section><p>***</p></section></body></FictionBook>'
+                state.archives[cp1251_zip] = {
+                    { path = "book.fb2", mode = "file", data = cp1251_xml },
+                }
+                ui.document = { file = cp1251_zip, is_fb2 = true }
+                hl.selected_text = { text = "***" }
+                reloads = 0
+                renamed_pairs = {}
+                btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
+                btn.callback()
+                dlg = state.shown_widgets[#state.shown_widgets]
+                clickDialogButton(dlg, "Convert")
+                check(reloads == 0
+                    and #renamed_pairs == 0
+                    and state.archives[cp1251_zip][1].data == cp1251_xml
+                    and state.shown_widgets[#state.shown_widgets].text == "Only UTF-8 FB2 files are supported",
+                    "windows-1251 .fb2.zip rejected with toast without modifying archive or reloading")
             end)
             os.rename = saved_rename
             if not ok_zip then

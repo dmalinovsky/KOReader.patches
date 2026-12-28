@@ -4,7 +4,6 @@ if not Device:canOpenLink() then
 end
 
 local ReaderHighlight = require("apps/reader/modules/readerhighlight")
-local util = require("util")
 local _ = require("gettext")
 
 local init_orig = ReaderHighlight.init
@@ -19,7 +18,7 @@ ReaderHighlight.init = function(self)
                 local raw = this.selected_text and this.selected_text.text
                 local text = ""
                 if raw and raw ~= "" then
-                    text = util.cleanupSelectedText(raw)
+                    text = raw
                         :gsub("\u{00AD}", "")
                         :gsub("%s+", "")
                         :gsub("[.,;:]+$", "")
