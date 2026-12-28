@@ -9,9 +9,14 @@ Keeps the CREngine font size global across all reflowable books (EPUB, FB2, MOBI
 
 This patch disables sticky keys — it's skipping duplicate keypresses of the same key within specified time interval. It's useful for the devices with hardware problems.
 
-## [2-fb2-mark-subtitle.lua](2-fb2-mark-subtitle.lua)
+## [2-fb2-prettify.lua](2-fb2-prettify.lua)
 
-Converts matching `<p>...</p>` separator lines (such as `***` or `+++`) inside UTF-8 `.fb2.zip` `<body>` sections to `<subtitle>...</subtitle>`. Available inside the Reader via the text-selection popup (**Convert to subtitle**, pre-filled from a single-line selection). Trims spaces/NBSP and unwraps simple inline tags (`strong`, `emphasis`, `strikethrough`, `style`, `sub`, `sup`, `code`), skips `<description>`, `<title>`, comments, and `<binary>` blocks, preserves `<p>` attributes such as `id`, rewrites the archive atomically, and reloads the book at the current position.
+Prettifies Russian typography and converts separator lines for UTF-8 `.fb2` and `.fb2.zip` books in place:
+
+- **Tools > Prettify FB2** (with confirmation dialog): normalizes dialogue and inline em-dashes with NBSP, pairs guillemets and nested quotes across inline tags, converts triple dots to ellipses, replaces plain intra-word apostrophes (such as `O'Brian`) with typographic apostrophes (`O’Brian`), and cleans up spacing across `<body>` text containers (`<p>`, `<v>`, `<subtitle>`, `<text-author>`, including `<title>` inside `<body>`). Skips `<description>`, `<binary>`, `<code>`, XML comments, CDATA, and XML tags/attributes.
+- **Highlight > Convert to subtitle**: converts matching `<p>...</p>` separator lines (such as `***` or `+++`) inside `<body>` to `<subtitle>...</subtitle>`, trimming spaces/NBSP, unwrapping simple inline tags (`strong`, `emphasis`, `strikethrough`, `style`, `sub`, `sup`, `code`), preserving `<p>` attributes such as `id`, and skipping `<description>`, `<title>`, comments, and `<binary>`.
+
+Both actions rewrite the file or archive atomically with `fsync` and reload the book at the current position.
 
 ## [2-fb2-to-epub.lua](2-fb2-to-epub.lua)
 

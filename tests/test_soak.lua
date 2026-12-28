@@ -16,7 +16,7 @@ local M = {}
 local PATCH_FILES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
-    "2-fb2-mark-subtitle.lua",
+    "2-fb2-prettify.lua",
     "2-fb2-to-epub.lua",
     "2-fm-unopened-filesize.lua",
     "2-open-url.lua",
@@ -351,6 +351,32 @@ function M.run(cycles)
             state.archives[soak_zip] = nil
             os.remove(soak_zip)
             hl.ui = saved_hl_ui
+
+            local soak_fb2 = soak_tmp_dir .. "/soak_pretty_" .. i .. ".fb2"
+            local pf = assert(io.open(soak_fb2, "wb"))
+            pf:write('<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>- "O\'Brian" - сказал он...</p></section></body></FictionBook>')
+            pf:close()
+            local saved_menu_ui = menu.ui
+            menu.ui = {
+                document = { file = soak_fb2, is_fb2 = true },
+                reloadDocument = function(_, after_close, _, after_open)
+                    if after_close then after_close() end
+                    if after_open then after_open() end
+                end,
+            }
+            menu.menu_items["fb2_prettify"].callback()
+            local cbox = state.shown_widgets[#state.shown_widgets]
+            check(cbox and cbox._is_confirmbox and type(cbox.ok_callback) == "function",
+                "soak expected ConfirmBox for Prettify FB2")
+            cbox.ok_callback()
+            mocks.advanceTime(2.0)
+            local rf_pretty = assert(io.open(soak_fb2, "rb"))
+            local pretty_out = rf_pretty:read("*a")
+            rf_pretty:close()
+            check(pretty_out:find("\226\128\148\194\160\194\171O\226\128\153Brian\194\187\194\160\226\128\148 сказал он\226\128\166", 1, true) ~= nil,
+                "soak expected Prettify FB2 output")
+            os.remove(soak_fb2)
+            menu.ui = saved_menu_ui
         end
 
         -- Exercise 2-pb-open-drm-native.lua EPUB archive scan, .acsm open, and onResume refresh
@@ -477,8 +503,8 @@ function M.run(cycles)
         string.format("expected 0 active standby holds before shutdown, got %d", state.standby_prevent_count))
     check(#menu_order.setting == 3,
         string.format("expected 3 header entries in menu_order.setting, got %d", #menu_order.setting))
-    check(#menu_order.tools == 3 and #fm_menu_order.tools == 3,
-        string.format("expected 3/3 tools entries in reader/fm menu order, got %d/%d",
+    check(#menu_order.tools == 4 and #fm_menu_order.tools == 3,
+        string.format("expected 4/3 tools entries in reader/fm menu order, got %d/%d",
             #menu_order.tools, #fm_menu_order.tools))
 
     -- Shutdown cleanup check

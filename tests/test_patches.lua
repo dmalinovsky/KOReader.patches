@@ -2056,7 +2056,7 @@ function M.run()
         end
     end
 
-    -- 15. 2-fb2-mark-subtitle.lua
+    -- 15. 2-fb2-prettify.lua
     do
         local tmp_dir = mocks.makeTempDir()
         local function writeFile(path, content)
@@ -2092,8 +2092,10 @@ function M.run()
 
         local ok_all, err_all = pcall(function()
             local state = mocks.reset()
-            mocks.loadPatch("2-fb2-mark-subtitle.lua")
+            mocks.loadPatch("2-fb2-prettify.lua")
             local ReaderHighlight = require("apps/reader/modules/readerhighlight")
+            local ReaderMenu = require("apps/reader/modules/readermenu")
+            local menu_order = require("ui/elements/reader_menu_order")
 
             local reloads = 0
             local ui = {
@@ -2112,17 +2114,38 @@ function M.run()
             }, { __index = ReaderHighlight })
             hl:init()
 
-            -- 15a. Highlight button visibility (.epub, plain .fb2, multi-line vs single-line .fb2.zip)
+            local menu = ReaderMenu:new{ menu_items = {}, ui = ui }
+            menu:setUpdateItemTable()
+            menu:setUpdateItemTable()
+
+            -- 15a. Highlight button & Tools menu visibility (.epub, plain .fb2, .fb2.zip, multi-line)
             local btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
             check(btn.show_in_highlight_dialog_func() == false,
                 "highlight button hidden for non-FB2 document")
 
+            local prettify_item = menu.menu_items["fb2_prettify"]
+            check(prettify_item ~= nil and prettify_item.text == "Prettify FB2",
+                "Reader Tools menu registers Prettify FB2 item")
+            check(menu_order.tools[1] == "fb2_prettify" and menu_order.tools[2] == "----------------------------"
+                and #menu_order.tools == 3,
+                "fb2_prettify inserted once before separator in reader_menu_order.tools")
+            check(prettify_item.enabled_func() == false,
+                "Prettify FB2 disabled for .epub document")
+
+            ui.document = nil
+            check(prettify_item.enabled_func() == false,
+                "Prettify FB2 disabled when document is nil")
+
             ui.document = { file = tmp_dir .. "/book.fb2", is_fb2 = true }
             btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
-            check(btn.show_in_highlight_dialog_func() == false,
-                "highlight button hidden for plain .fb2 document")
+            check(btn.show_in_highlight_dialog_func() == true,
+                "highlight button shown for plain .fb2 document")
+            check(prettify_item.enabled_func() == true,
+                "Prettify FB2 enabled for plain .fb2 document")
 
             ui.document = { file = tmp_dir .. "/book.fb2.zip", is_fb2 = true }
+            check(prettify_item.enabled_func() == true,
+                "Prettify FB2 enabled for .fb2.zip document")
             hl.selected_text = { text = "***\n---" }
             btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
             check(btn.show_in_highlight_dialog_func() == false,
@@ -2154,7 +2177,7 @@ function M.run()
             end
 
             local ok_zip, err_zip = pcall(function()
-                -- 15b. Full UTF-8 .fb2.zip rewrite (body-only, inline tags, NBSP, entities, attrs, extra entries) + zero-match
+                -- 15b. Full UTF-8 .fb2.zip subtitle rewrite (body-only, inline tags, NBSP, entities, attrs, extra entries) + zero-match
                 local zip_fb2 = tmp_dir .. "/utf8.fb2.zip"
                 writeFile(zip_fb2, "ORIGZIP")
                 local utf8_xml = '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -2163,6 +2186,7 @@ function M.run()
                     .. '<body>\n'
                     .. '<title><p>***</p></title>\n'
                     .. '<!-- <p>***</p> -->\n'
+                    .. '<![CDATA[<p>***</p>]]>\n'
                     .. '<section>\n'
                     .. '<p>***</p>\n'
                     .. '<p>  \194\160***\194\160  </p>\n'
@@ -2181,6 +2205,7 @@ function M.run()
                     { path = "notes.txt", mode = "file", data = "keep me verbatim" },
                     { path = "book.fb2", mode = "file", data = utf8_xml },
                 }
+                local fsync_file_before = state.counts.fsync_file
                 local fsync_dir_before = state.counts.fsync_dir
                 reloads = 0
                 renamed_pairs = {}
@@ -2196,9 +2221,10 @@ function M.run()
                 local rewritten = entries[2].data
                 check(reloads == 1
                     and #renamed_pairs == 1
+                    and state.counts.fsync_file == fsync_file_before + 1
                     and state.counts.fsync_dir == fsync_dir_before + 1
-                    and not exists(zip_fb2 .. ".subtitle.tmp"),
-                    ".fb2.zip rewritten atomically via temp rename with fsyncDirectory and reloads document")
+                    and not exists(zip_fb2 .. ".prettify.tmp"),
+                    ".fb2.zip rewritten atomically via temp rename with fsyncOpenedFile + fsyncDirectory and reloads document")
                 check(#entries == 2 and entries[1].path == "notes.txt" and entries[1].data == "keep me verbatim",
                     ".fb2.zip preserves unrelated archive entries verbatim")
                 check(rewritten:find("<annotation><p>***</p></annotation>", 1, true) ~= nil,
@@ -2207,6 +2233,8 @@ function M.run()
                     "leaves <title> untouched")
                 check(rewritten:find("<!-- <p>***</p> -->", 1, true) ~= nil,
                     "leaves XML comments untouched")
+                check(rewritten:find("<![CDATA[<p>***</p>]]>", 1, true) ~= nil,
+                    "leaves CDATA untouched in subtitle conversion")
                 check(rewritten:find('<p><a l:href="#n1">***</a></p>', 1, true) ~= nil,
                     "leaves <p> with non-formatting inline tags untouched")
                 check(rewritten:find('<p/>', 1, true) ~= nil,
@@ -2234,29 +2262,34 @@ function M.run()
                 check(state.shown_widgets[#state.shown_widgets].text == "No matching <p> lines found",
                     "zero matches show clear toast")
 
-                -- 15c. UTF-8 .fb2.zip with non-ASCII bullet separator, Cyrillic text, and singular toast
-                local sep_zip = tmp_dir .. "/utf8_sep.fb2.zip"
-                writeFile(sep_zip, "ORIGSEP")
-                local utf8_sep_xml = '<?xml version="1.0" encoding="utf-8"?>\n'
+                -- 15c. Plain .fb2 Convert-to-subtitle atomic write + fsync_file + fsync_dir
+                local plain_sub_fb2 = tmp_dir .. "/plain_sub.fb2"
+                local plain_sub_xml = '<?xml version="1.0" encoding="utf-8"?>\n'
                     .. '<FictionBook><body><section>'
                     .. '<p>Глава</p>'
                     .. '<p id="b2"><strong>\194\160• • •\194\160</strong></p>'
                     .. '</section></body></FictionBook>'
-                state.archives[sep_zip] = {
-                    { path = "book.fb2", mode = "file", data = utf8_sep_xml },
-                }
-                ui.document = { file = sep_zip, is_fb2 = true }
-                hl.selected_text = { text = "• • •" }
+                writeFile(plain_sub_fb2, plain_sub_xml)
+                fsync_file_before = state.counts.fsync_file
+                fsync_dir_before = state.counts.fsync_dir
                 reloads = 0
+                renamed_pairs = {}
+                ui.document = { file = plain_sub_fb2, is_fb2 = true }
+                hl.selected_text = { text = "• • •" }
                 btn = hl._highlight_buttons["09_fb2_mark_subtitle"](hl)
                 btn.callback()
                 dlg = state.shown_widgets[#state.shown_widgets]
                 clickDialogButton(dlg, "Convert")
-                local sep_out = state.archives[sep_zip][1].data
+                local plain_sub_out = readFile(plain_sub_fb2)
                 check(reloads == 1
-                    and sep_out:find('<subtitle id="b2">• • •</subtitle>', 1, true) ~= nil
-                    and sep_out:find("<p>Глава</p>", 1, true) ~= nil,
-                    "UTF-8 .fb2.zip converts non-ASCII separator and preserves Cyrillic text")
+                    and #renamed_pairs == 1
+                    and state.counts.fsync_file == fsync_file_before + 1
+                    and state.counts.fsync_dir == fsync_dir_before + 1
+                    and not exists(plain_sub_fb2 .. ".prettify.tmp"),
+                    "plain .fb2 subtitle rewrite uses atomic temp rename with fsyncOpenedFile + fsyncDirectory")
+                check(plain_sub_out:find('<subtitle id="b2">• • •</subtitle>', 1, true) ~= nil
+                    and plain_sub_out:find("<p>Глава</p>", 1, true) ~= nil,
+                    "plain .fb2 converts non-ASCII separator and preserves Cyrillic text")
                 check(state.shown_widgets[#state.shown_widgets].text == "Replaced 1 line with <subtitle>",
                     "singular toast for 1 replacement")
 
@@ -2275,15 +2308,15 @@ function M.run()
                 dlg = state.shown_widgets[#state.shown_widgets]
                 clickDialogButton(dlg, "Convert")
                 state.archiver_write_fail = nil
-                check(not exists(fail_zip .. ".subtitle.tmp")
+                check(not exists(fail_zip .. ".prettify.tmp")
                     and state.archives[fail_zip][1].data == orig_fail_xml
                     and state.shown_widgets[#state.shown_widgets].text == "Failed to update FB2 file",
                     "archive write failure removes temp file, preserves original, and shows error toast")
 
-                -- 15e. Non-UTF-8 XML encoding (windows-1251) is rejected without rewriting or reloading
+                -- 15e. Non-UTF-8 XML encoding (windows-1251 and UTF-16LE BOM) rejected for both subtitle and prettify
                 local cp1251_zip = tmp_dir .. "/cp1251.fb2.zip"
                 writeFile(cp1251_zip, "ORIG1251")
-                local cp1251_xml = '<?xml version="1.0" encoding="windows-1251"?><FictionBook><body><section><p>***</p></section></body></FictionBook>'
+                local cp1251_xml = '<?xml version="1.0" encoding="windows-1251"?><FictionBook><body><section><p>- "test"...</p><p>***</p></section></body></FictionBook>'
                 state.archives[cp1251_zip] = {
                     { path = "book.fb2", mode = "file", data = cp1251_xml },
                 }
@@ -2299,7 +2332,212 @@ function M.run()
                     and #renamed_pairs == 0
                     and state.archives[cp1251_zip][1].data == cp1251_xml
                     and state.shown_widgets[#state.shown_widgets].text == "Only UTF-8 FB2 files are supported",
-                    "windows-1251 .fb2.zip rejected with toast without modifying archive or reloading")
+                    "windows-1251 .fb2.zip rejected by subtitle conversion without modifying archive")
+
+                prettify_item.callback()
+                local cbox1251 = state.shown_widgets[#state.shown_widgets]
+                check(cbox1251 and cbox1251._is_confirmbox, "Prettify FB2 shows ConfirmBox")
+                cbox1251.ok_callback()
+                check(reloads == 0
+                    and #renamed_pairs == 0
+                    and state.archives[cp1251_zip][1].data == cp1251_xml
+                    and state.shown_widgets[#state.shown_widgets].text == "Only UTF-8 FB2 files are supported",
+                    "windows-1251 .fb2.zip rejected by Prettify FB2 without modifying archive")
+
+                local utf16_fb2 = tmp_dir .. "/utf16le.fb2"
+                local utf16_bytes = "\255\254<\0?\0x\0m\0l\0>\0"
+                writeFile(utf16_fb2, utf16_bytes)
+                ui.document = { file = utf16_fb2, is_fb2 = true }
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                check(reloads == 0
+                    and #renamed_pairs == 0
+                    and readFile(utf16_fb2) == utf16_bytes
+                    and state.shown_widgets[#state.shown_widgets].text == "Only UTF-8 FB2 files are supported",
+                    "UTF-16LE BOM .fb2 rejected by Prettify FB2 without modifying file")
+
+                -- 15f. Prettify FB2 ConfirmBox cancel + full Russian typography rules on plain .fb2
+                local NBSP = "\194\160"
+                local LAQUO = "\194\171"
+                local RAQUO = "\194\187"
+                local MDASH = "\226\128\148"
+                local NDASH = "\226\128\147"
+                local RSQUO = "\226\128\153"
+                local LDQUO = "\226\128\156"
+                local RDQUO = "\226\128\157"
+                local BDQUO = "\226\128\158"
+                local ELLIPSIS = "\226\128\166"
+
+                local pretty_fb2 = tmp_dir .. "/pretty.fb2"
+                local pretty_src = '<?xml version="1.0" encoding="utf-8"?>\n'
+                    .. '<FictionBook>\n'
+                    .. '<description><annotation><p>- "Не трогать" ... O\'Brian</p></annotation></description>\n'
+                    .. '<body>\n'
+                    .. '<title><p>"Глава 1" - начало...</p></title>\n'
+                    .. '<!-- <p>- "Комментарий"...</p> -->\n'
+                    .. '<section>\n'
+                    .. '<p>- Привет</p>\n'
+                    .. '<p>-- Привет</p>\n'
+                    .. '<p>' .. NDASH .. ' Привет</p>\n'
+                    .. '<p>-Привет</p>\n'
+                    .. '<p>-"Привет"</p>\n'
+                    .. '<p>- <emphasis>Привет</emphasis></p>\n'
+                    .. '<p>-5</p>\n'
+                    .. '<p>-• слово</p>\n'
+                    .. '<p>-' .. MDASH .. ' слово</p>\n'
+                    .. '<p>---</p>\n'
+                    .. '<p>- - -</p>\n'
+                    .. '<p>• • •</p>\n'
+                    .. '<p>слова - другие</p>\n'
+                    .. '<p>слова -- другие</p>\n'
+                    .. '<p>слова ' .. NDASH .. ' другие</p>\n'
+                    .. '<p>привет, - сказал он</p>\n'
+                    .. '<p>слова - <emphasis>другие</emphasis></p>\n'
+                    .. '<p>кое-что в 2020-2025</p>\n'
+                    .. '<p>"простой" и ' .. LDQUO .. 'English' .. RDQUO .. '</p>\n'
+                    .. '<p>"он сказал "привет" тихо"</p>\n'
+                    .. '<p>"слово <emphasis>внутри"</emphasis> и "<emphasis>начало</emphasis> конец"</p>\n'
+                    .. '<p>экран 24"</p>\n'
+                    .. '<p>подожди... еще....</p>\n'
+                    .. '<p>Привет . . . пока</p>\n'
+                    .. '<p>O\'Brian, д\'Артаньян, O&apos;Brian, d\'été, \'слово\', 5\'10", <code>O\'Brian - "x"...</code></p>\n'
+                    .. '<p>  текст\t\nс   пробелами , ( внутри ) [ тут ] и ...  </p>\n'
+                    .. '<p id="a1">A &amp; B &lt; C &gt; D <![CDATA[- "raw"...]]></p>\n'
+                    .. '<subtitle>- "Сцена"...</subtitle>\n'
+                    .. '<poem><stanza><v>- "Стих" - строка...</v></stanza><text-author>O\'Brian - автор</text-author></poem>\n'
+                    .. '</section>\n'
+                    .. '</body>\n'
+                    .. '<binary id="cover.jpg"><p>- "Не трогать"...</p></binary>\n'
+                    .. '</FictionBook>\n'
+                writeFile(pretty_fb2, pretty_src)
+                ui.document = { file = pretty_fb2, is_fb2 = true }
+
+                -- Opening ConfirmBox without confirming makes no edits
+                reloads = 0
+                renamed_pairs = {}
+                prettify_item.callback()
+                local cbox = state.shown_widgets[#state.shown_widgets]
+                check(cbox and cbox._is_confirmbox and type(cbox.ok_callback) == "function",
+                    "Prettify FB2 opens ConfirmBox")
+                check(reloads == 0 and #renamed_pairs == 0 and readFile(pretty_fb2) == pretty_src,
+                    "canceling ConfirmBox leaves file untouched")
+
+                -- Confirming rewrites atomically with fsync_file + fsync_dir
+                fsync_file_before = state.counts.fsync_file
+                fsync_dir_before = state.counts.fsync_dir
+                cbox.ok_callback()
+                local out = readFile(pretty_fb2)
+                check(reloads == 1
+                    and #renamed_pairs == 1
+                    and state.counts.fsync_file == fsync_file_before + 1
+                    and state.counts.fsync_dir == fsync_dir_before + 1
+                    and not exists(pretty_fb2 .. ".prettify.tmp"),
+                    "Prettify FB2 rewrites plain .fb2 atomically with fsyncOpenedFile + fsyncDirectory")
+
+                -- Scope preserved
+                check(out:find('<description><annotation><p>- "Не трогать" ... O\'Brian</p></annotation></description>', 1, true) ~= nil,
+                    "Prettify FB2 skips <description>")
+                check(out:find('<!-- <p>- "Комментарий"...</p> -->', 1, true) ~= nil,
+                    "Prettify FB2 skips XML comments")
+                check(out:find('<binary id="cover.jpg"><p>- "Не трогать"...</p></binary>', 1, true) ~= nil,
+                    "Prettify FB2 skips <binary>")
+                check(out:find('<p id="a1">A &amp; B &lt; C &gt; D <![CDATA[- "raw"...]]></p>', 1, true) ~= nil,
+                    "Prettify FB2 preserves &amp;/&lt;/&gt;, attributes, and CDATA")
+                check(out:find('<title><p>' .. LAQUO .. 'Глава 1' .. RAQUO .. NBSP .. MDASH .. ' начало' .. ELLIPSIS .. '</p></title>', 1, true) ~= nil,
+                    "Prettify FB2 formats <title> inside <body>")
+
+                -- Dialogue dashes and non-dialogue exclusions
+                local _, dlg_privet = out:gsub("<p>" .. MDASH .. NBSP .. "Привет</p>", "")
+                check(dlg_privet == 4, "normalizes -, --, en-dash, and -Привет dialogue starts, got " .. tostring(dlg_privet))
+                check(out:find("<p>" .. MDASH .. NBSP .. LAQUO .. "Привет" .. RAQUO .. "</p>", 1, true) ~= nil,
+                    'normalizes -"Привет" dialogue start')
+                check(out:find("<p>" .. MDASH .. NBSP .. "<emphasis>Привет</emphasis></p>", 1, true) ~= nil,
+                    "normalizes dialogue dash before inline <emphasis>")
+                check(out:find("<p>-5</p>", 1, true) ~= nil
+                    and out:find("<p>-• слово</p>", 1, true) ~= nil
+                    and out:find("<p>-" .. MDASH .. " слово</p>", 1, true) ~= nil
+                    and out:find("<p>---</p>", 1, true) ~= nil
+                    and out:find("<p>- - -</p>", 1, true) ~= nil
+                    and out:find("<p>• • •</p>", 1, true) ~= nil,
+                    "leaves negative numbers, non-letter dash prefixes, and separator lines untouched")
+
+                -- Inline dashes and hyphenated words/ranges
+                local _, inline_dash_cnt = out:gsub("<p>слова" .. NBSP .. MDASH .. " другие</p>", "")
+                check(inline_dash_cnt == 3, "normalizes spaced -, --, and en-dash inline dashes, got " .. tostring(inline_dash_cnt))
+                check(out:find("<p>привет," .. NBSP .. MDASH .. " сказал он</p>", 1, true) ~= nil,
+                    "normalizes punctuation + dash + space")
+                check(out:find("<p>слова" .. NBSP .. MDASH .. " <emphasis>другие</emphasis></p>", 1, true) ~= nil,
+                    "normalizes inline dash before inline <emphasis>")
+                check(out:find("<p>кое-что в 2020-2025</p>", 1, true) ~= nil,
+                    "leaves compound words and numeric ranges untouched")
+
+                -- Quotes and nested quotes
+                check(out:find("<p>" .. LAQUO .. "простой" .. RAQUO .. " и " .. LAQUO .. "English" .. RAQUO .. "</p>", 1, true) ~= nil,
+                    "converts straight and English curly quotes to guillemets")
+                check(out:find("<p>" .. LAQUO .. "он сказал " .. BDQUO .. "привет" .. LDQUO .. " тихо" .. RAQUO .. "</p>", 1, true) ~= nil,
+                    "converts nested quotes to Russian low-9/left-double quotes")
+                check(out:find("<p>" .. LAQUO .. "слово <emphasis>внутри" .. RAQUO .. "</emphasis> и " .. LAQUO .. "<emphasis>начало</emphasis> конец" .. RAQUO .. "</p>", 1, true) ~= nil,
+                    "pairs quotes across inline tags")
+                check(out:find('<p>экран 24"</p>', 1, true) ~= nil,
+                    "leaves stray unmatched inch quote untouched")
+
+                -- Ellipses, apostrophes, and <code>
+                check(out:find("<p>подожди" .. ELLIPSIS .. " еще" .. ELLIPSIS .. "</p>", 1, true) ~= nil,
+                    "converts 3+ dots to single ellipsis")
+                check(out:find("<p>Привет" .. ELLIPSIS .. " пока</p>", 1, true) ~= nil,
+                    "collapses spaced . . . into single ellipsis on first pass")
+                check(out:find("<p>O" .. RSQUO .. "Brian, д" .. RSQUO .. "Артаньян, O" .. RSQUO .. "Brian, d" .. RSQUO .. "été, 'слово', 5'10\", <code>O'Brian - \"x\"...</code></p>", 1, true) ~= nil,
+                    "replaces intra-word apostrophes with U+2019 while leaving single-quoted words, feet/inches, and <code> untouched")
+
+                -- Whitespace cleanup (keeps space before ellipsis)
+                check(out:find("<p>текст с пробелами, (внутри) [тут] и " .. ELLIPSIS .. "</p>", 1, true) ~= nil,
+                    "cleans up whitespace and bracket/punctuation spacing while keeping space before ellipsis")
+
+                -- Subtitle, poem verse, and text-author containers
+                check(out:find("<subtitle>" .. MDASH .. NBSP .. LAQUO .. "Сцена" .. RAQUO .. ELLIPSIS .. "</subtitle>", 1, true) ~= nil,
+                    "prettifies <subtitle>")
+                check(out:find("<v>" .. MDASH .. NBSP .. LAQUO .. "Стих" .. RAQUO .. NBSP .. MDASH .. " строка" .. ELLIPSIS .. "</v>", 1, true) ~= nil,
+                    "prettifies <v>")
+                check(out:find("<text-author>O" .. RSQUO .. "Brian" .. NBSP .. MDASH .. " автор</text-author>", 1, true) ~= nil,
+                    "prettifies <text-author>")
+
+                -- Pass-2 idempotency
+                reloads = 0
+                renamed_pairs = {}
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                check(reloads == 0 and #renamed_pairs == 0 and readFile(pretty_fb2) == out,
+                    "second Prettify FB2 pass is strictly idempotent")
+                check(state.shown_widgets[#state.shown_widgets].text == "FB2 typography is already clean",
+                    "second pass shows already-clean toast")
+
+                -- 15g. Prettify FB2 on .fb2.zip preserves unrelated entries and rewrites atomically
+                local pretty_zip = tmp_dir .. "/pretty.fb2.zip"
+                writeFile(pretty_zip, "ORIGPZIP")
+                state.archives[pretty_zip] = {
+                    { path = "meta.txt", mode = "file", data = "verbatim" },
+                    { path = "novel.fb2", mode = "file", data = '<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>- "O\'Brian"...</p></section></body></FictionBook>' },
+                }
+                ui.document = { file = pretty_zip, is_fb2 = true }
+                fsync_file_before = state.counts.fsync_file
+                fsync_dir_before = state.counts.fsync_dir
+                reloads = 0
+                renamed_pairs = {}
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                local zentries = state.archives[pretty_zip]
+                check(reloads == 1
+                    and #renamed_pairs == 1
+                    and state.counts.fsync_file == fsync_file_before + 1
+                    and state.counts.fsync_dir == fsync_dir_before + 1
+                    and not exists(pretty_zip .. ".prettify.tmp"),
+                    "Prettify FB2 rewrites .fb2.zip atomically with fsyncOpenedFile + fsyncDirectory")
+                check(#zentries == 2 and zentries[1].path == "meta.txt" and zentries[1].data == "verbatim",
+                    "Prettify FB2 preserves unrelated zip entries")
+                check(zentries[2].data:find("<p>" .. MDASH .. NBSP .. LAQUO .. "O" .. RSQUO .. "Brian" .. RAQUO .. ELLIPSIS .. "</p>", 1, true) ~= nil,
+                    "Prettify FB2 formats .fb2.zip body paragraph")
+                check(state.shown_widgets[#state.shown_widgets].text == "Prettified 1 paragraph",
+                    "singular toast for 1 prettified paragraph")
             end)
             os.rename = saved_rename
             if not ok_zip then

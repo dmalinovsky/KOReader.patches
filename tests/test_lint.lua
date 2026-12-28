@@ -3,7 +3,7 @@ local mocks = require("tests.mocks")
 local EXPECTED_PATCHES = {
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
-    "2-fb2-mark-subtitle.lua",
+    "2-fb2-prettify.lua",
     "2-fb2-to-epub.lua",
     "2-fm-unopened-filesize.lua",
     "2-open-url.lua",
@@ -17,6 +17,7 @@ local EXPECTED_PATCHES = {
 }
 
 local REMOVED_PATCHES = {
+    "2-fb2-mark-subtitle.lua",
     "2-pb-frontlight-sysfs.lua",
     "2-pb-keep-boot-page.lua",
     "2-pb-notification-standby.lua",
@@ -83,9 +84,10 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
-        elseif name == "2-fb2-mark-subtitle.lua" then
+        elseif name == "2-fb2-prettify.lua" then
             check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
             check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
+            check(package.loaded["ui/widget/confirmbox"] == nil, name .. " must not eagerly require ConfirmBox at load time")
             check(package.loaded["ui/widget/infomessage"] == nil, name .. " must not eagerly require InfoMessage at load time")
             check(package.loaded["ui/widget/inputdialog"] == nil, name .. " must not eagerly require InputDialog at load time")
             check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
