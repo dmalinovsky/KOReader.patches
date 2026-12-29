@@ -2394,8 +2394,17 @@ function M.run()
                     .. '<p>привет, - сказал он</p>\n'
                     .. '<p>слова - <emphasis>другие</emphasis></p>\n'
                     .. '<p>кое-что в 2020-2025</p>\n'
+                    .. '<p>600-800, 1.5-2.5, (10-20), 10-15%, 3-5-летний, 600-800 - это много</p>\n'
+                    .. '<p>2026-12-29, 8-800-555-35-35, 1-2-3, A1-2, v2-3, 1-2a, Т-34, 10-й, 10--20, <code>600-800</code></p>\n'
                     .. '<p>"простой" и ' .. LDQUO .. 'English' .. RDQUO .. '</p>\n'
                     .. '<p>"он сказал "привет" тихо"</p>\n'
+                    .. '<p>' .. LAQUO .. 'Он сказал: ' .. LAQUO .. 'Привет' .. RAQUO .. ' и ушёл' .. RAQUO .. '</p>\n'
+                    .. '<p>' .. LAQUO .. 'Он сказал: ' .. LAQUO .. 'Привет' .. RAQUO .. RAQUO .. '</p>\n'
+                    .. '<p>' .. LAQUO .. 'Он сказал: <emphasis>' .. LAQUO .. 'Привет' .. RAQUO .. '</emphasis>' .. RAQUO .. '</p>\n'
+                    .. '<p>"Она сказала: ' .. LAQUO .. 'Привет' .. RAQUO .. '"</p>\n'
+                    .. '<p>' .. LAQUO .. 'Первая цитата ' .. MDASH .. ' ' .. LAQUO .. 'Вторая' .. RAQUO .. '</p>\n'
+                    .. '<p>' .. LAQUO .. 'а' .. RAQUO .. ' и ' .. LAQUO .. 'б' .. RAQUO .. '</p>\n'
+                    .. '<p>' .. LAQUO .. 'экран 24"' .. RAQUO .. '</p>\n'
                     .. '<p>"слово <emphasis>внутри"</emphasis> и "<emphasis>начало</emphasis> конец"</p>\n'
                     .. '<p>экран 24"</p>\n'
                     .. '<p>подожди... еще....</p>\n'
@@ -2468,14 +2477,27 @@ function M.run()
                     "normalizes punctuation + dash + space")
                 check(out:find("<p>слова" .. NBSP .. MDASH .. " <emphasis>другие</emphasis></p>", 1, true) ~= nil,
                     "normalizes inline dash before inline <emphasis>")
-                check(out:find("<p>кое-что в 2020-2025</p>", 1, true) ~= nil,
-                    "leaves compound words and numeric ranges untouched")
+                check(out:find("<p>кое-что в 2020" .. NDASH .. "2025</p>", 1, true) ~= nil,
+                    "leaves compound words untouched while converting numeric ranges to en-dash")
+                check(out:find("<p>600" .. NDASH .. "800, 1.5" .. NDASH .. "2.5, (10" .. NDASH .. "20), 10" .. NDASH .. "15%, 3" .. NDASH .. "5-летний, 600" .. NDASH .. "800" .. NBSP .. MDASH .. " это много</p>", 1, true) ~= nil,
+                    "converts standalone numeric ranges to en-dash")
+                check(out:find("<p>2026-12-29, 8-800-555-35-35, 1-2-3, A1-2, v2-3, 1-2a, Т-34, 10-й, 10--20, <code>600-800</code></p>", 1, true) ~= nil,
+                    "leaves dates, phone numbers, codes, double hyphens, and <code> ranges untouched")
 
                 -- Quotes and nested quotes
                 check(out:find("<p>" .. LAQUO .. "простой" .. RAQUO .. " и " .. LAQUO .. "English" .. RAQUO .. "</p>", 1, true) ~= nil,
                     "converts straight and English curly quotes to guillemets")
                 check(out:find("<p>" .. LAQUO .. "он сказал " .. BDQUO .. "привет" .. LDQUO .. " тихо" .. RAQUO .. "</p>", 1, true) ~= nil,
                     "converts nested quotes to Russian low-9/left-double quotes")
+                check(out:find("<p>" .. LAQUO .. "Он сказал: " .. BDQUO .. "Привет" .. LDQUO .. " и ушёл" .. RAQUO .. "</p>", 1, true) ~= nil
+                    and out:find("<p>" .. LAQUO .. "Он сказал: " .. BDQUO .. "Привет" .. LDQUO .. RAQUO .. "</p>", 1, true) ~= nil
+                    and out:find("<p>" .. LAQUO .. "Он сказал: <emphasis>" .. BDQUO .. "Привет" .. LDQUO .. "</emphasis>" .. RAQUO .. "</p>", 1, true) ~= nil
+                    and out:find("<p>" .. LAQUO .. "Она сказала: " .. BDQUO .. "Привет" .. LDQUO .. RAQUO .. "</p>", 1, true) ~= nil,
+                    "converts nested guillemets inside closed outer quotes to Russian low-9/left-double quotes")
+                check(out:find("<p>" .. LAQUO .. "Первая цитата" .. NBSP .. MDASH .. " " .. LAQUO .. "Вторая" .. RAQUO .. "</p>", 1, true) ~= nil
+                    and out:find("<p>" .. LAQUO .. "а" .. RAQUO .. " и " .. LAQUO .. "б" .. RAQUO .. "</p>", 1, true) ~= nil
+                    and out:find("<p>" .. LAQUO .. 'экран 24"' .. RAQUO .. "</p>", 1, true) ~= nil,
+                    "leaves unclosed outer guillemets, sibling guillemets, and stray inch marks untouched")
                 check(out:find("<p>" .. LAQUO .. "слово <emphasis>внутри" .. RAQUO .. "</emphasis> и " .. LAQUO .. "<emphasis>начало</emphasis> конец" .. RAQUO .. "</p>", 1, true) ~= nil,
                     "pairs quotes across inline tags")
                 check(out:find('<p>экран 24"</p>', 1, true) ~= nil,

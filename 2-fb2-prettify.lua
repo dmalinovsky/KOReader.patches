@@ -1,4 +1,4 @@
--- Prettify Russian typography (em-dashes, guillemets, ellipses, apostrophes,
+-- Prettify Russian typography (dashes, guillemets, ellipses, apostrophes,
 -- spacing) via Reader Tools > Prettify FB2, and convert matching <p> separator
 -- lines to <subtitle> from the Highlight dialog, for UTF-8 .fb2 and .fb2.zip.
 local ReaderHighlight = require("apps/reader/modules/readerhighlight")
@@ -612,8 +612,14 @@ local function nextCharAcrossSegs(segs, seg_idx, byte_after)
     end
 end
 
+local function hasNestedGuillemetCandidate(s)
+    local p1 = s:find(UTF8_LAQUO, 1, true)
+    return p1 ~= nil and s:find(UTF8_LAQUO, p1 + 2, true) ~= nil
+end
+
 local function prettifyQuotes(segs)
     local has_convertible = false
+    local laquo_count = 0
     for seg_idx = 1, #segs do
         local seg = segs[seg_idx]
         if not seg.is_tag and not seg.skip then
@@ -621,6 +627,14 @@ local function prettifyQuotes(segs)
             if s:find('"', 1, true) or s:find(UTF8_RDQUO, 1, true) then
                 has_convertible = true
                 break
+            end
+            local p1 = s:find(UTF8_LAQUO, 1, true)
+            if p1 then
+                laquo_count = laquo_count + 1
+                if laquo_count >= 2 or s:find(UTF8_LAQUO, p1 + 2, true) then
+                    has_convertible = true
+                    break
+                end
             end
         end
     end
@@ -670,10 +684,33 @@ local function prettifyQuotes(segs)
     end
 
     local stack = {}
-    local guillemet_depth = 0
+    local guillemet_stack = {}
+    local outer_frame = nil
     local bdquo_depth = 0
     local replacements = {}
     local has_replacements = false
+
+    local function commitPendingInner(frame)
+        local pending = frame.pending
+        if not pending then
+            return
+        end
+        for i = 1, #pending do
+            local pair = pending[i]
+            replacements[pair[1]] = UTF8_BDQUO
+            replacements[pair[2]] = UTF8_LDQUO
+        end
+        has_replacements = true
+    end
+
+    local function pushOpenQuote(idx)
+        local depth = #guillemet_stack + #stack
+        local entry = { idx = idx, depth = depth }
+        stack[#stack + 1] = entry
+        if depth == 0 then
+            outer_frame = entry
+        end
+    end
 
     local function closeTopQuote(close_idx)
         local open_entry = stack[#stack]
@@ -682,16 +719,37 @@ local function prettifyQuotes(segs)
         replacements[open_entry.idx] = is_outer and UTF8_LAQUO or UTF8_BDQUO
         replacements[close_idx] = is_outer and UTF8_RAQUO or UTF8_LDQUO
         has_replacements = true
+        if is_outer then
+            commitPendingInner(open_entry)
+            outer_frame = nil
+        end
     end
 
     for t = 1, #tokens do
         local tok = tokens[t]
         local kind = tok.kind
         if kind == "laquo" then
-            guillemet_depth = guillemet_depth + 1
+            local depth = #guillemet_stack + #stack
+            local entry = { idx = t, depth = depth, outer_frame = depth > 0 and outer_frame or nil }
+            guillemet_stack[#guillemet_stack + 1] = entry
+            if depth == 0 then
+                outer_frame = entry
+            end
         elseif kind == "raquo" then
-            if guillemet_depth > 0 then
-                guillemet_depth = guillemet_depth - 1
+            if #guillemet_stack > 0 then
+                local open_entry = guillemet_stack[#guillemet_stack]
+                guillemet_stack[#guillemet_stack] = nil
+                if open_entry.depth == 0 then
+                    commitPendingInner(open_entry)
+                    outer_frame = nil
+                elseif open_entry.outer_frame then
+                    local pending = open_entry.outer_frame.pending
+                    if not pending then
+                        pending = {}
+                        open_entry.outer_frame.pending = pending
+                    end
+                    pending[#pending + 1] = { open_entry.idx, t }
+                end
             end
         elseif kind == "bdquo" then
             bdquo_depth = bdquo_depth + 1
@@ -699,7 +757,7 @@ local function prettifyQuotes(segs)
             if bdquo_depth > 0 then
                 bdquo_depth = bdquo_depth - 1
             else
-                stack[#stack + 1] = { idx = t, depth = guillemet_depth + #stack }
+                pushOpenQuote(t)
             end
         elseif kind == "rdquo" then
             if #stack > 0 then
@@ -710,7 +768,7 @@ local function prettifyQuotes(segs)
             local next_ch = nextCharAcrossSegs(segs, tok.seg, tok.e + 1)
             local can_open = isOpeningPrevChar(prev_ch) and not isNonOpeningNextChar(next_ch)
             if can_open then
-                stack[#stack + 1] = { idx = t, depth = guillemet_depth + #stack }
+                pushOpenQuote(t)
             elseif #stack > 0 then
                 closeTopQuote(t)
             end
@@ -878,6 +936,42 @@ local function endsWithDashTriggerPunct(s, pos)
     return false
 end
 
+local function isAsciiDigit(b)
+    return b ~= nil and b >= 0x30 and b <= 0x39
+end
+
+local function isNumericRangeHyphen(s, pos)
+    if not isAsciiDigit(s:byte(pos - 1)) or not isAsciiDigit(s:byte(pos + 1)) then
+        return false
+    end
+    local left = pos - 1
+    while left > 1 and isAsciiDigit(s:byte(left - 1)) do
+        left = left - 1
+    end
+    local right = pos + 1
+    local len = #s
+    while right < len and isAsciiDigit(s:byte(right + 1)) do
+        right = right + 1
+    end
+    if left > 1 then
+        if left > 2 and s:byte(left - 1) == 0x2D and isAsciiDigit(s:byte(left - 2)) then
+            return false
+        end
+        if isLetterBefore(s, left) then
+            return false
+        end
+    end
+    if right < len then
+        if right + 2 <= len and s:byte(right + 1) == 0x2D and isAsciiDigit(s:byte(right + 2)) then
+            return false
+        end
+        if isUtf8LetterStart(s, right + 1) then
+            return false
+        end
+    end
+    return true
+end
+
 local function normalizeInlineDashes(s, has_next_content)
     local len = #s
     local i = 1
@@ -925,6 +1019,16 @@ local function normalizeInlineDashes(s, has_next_content)
                 else
                     i = dash_end
                 end
+            elseif dash_end == i + 1 and i > 1 and isNumericRangeHyphen(s, i) then
+                if not out then
+                    out = {}
+                end
+                if i > last_emit then
+                    out[#out + 1] = s:sub(last_emit, i - 1)
+                end
+                out[#out + 1] = UTF8_NDASH
+                last_emit = dash_end
+                i = dash_end
             else
                 i = dash_end
             end
@@ -983,7 +1087,7 @@ local function prettifyBlockInner(inner)
         if t:byte(#t) == 0x20 then
             t = t:gsub(" +$", "")
         end
-        if t:find('"', 1, true) or t:find(UTF8_RDQUO, 1, true) then
+        if t:find('"', 1, true) or t:find(UTF8_RDQUO, 1, true) or hasNestedGuillemetCandidate(t) then
             PLAIN_SEG.text = t
             prettifyQuotes(PLAIN_SEGS)
             t = PLAIN_SEG.text
@@ -1322,7 +1426,7 @@ ReaderMenu.setUpdateItemTable = function(self)
             loadRuntimeDeps()
             local ui = self.ui
             UIManager:show(ConfirmBox:new{
-                text = _("Prettify FB2 typography?\n\nThis rewrites the file in place (em-dashes, guillemets, ellipses, apostrophes, spacing) and reloads the book."),
+                text = _("Prettify FB2 typography?\n\nThis rewrites the file in place (dashes, guillemets, ellipses, apostrophes, spacing) and reloads the book."),
                 ok_text = _("Prettify"),
                 ok_callback = function()
                     applyPrettify(ui)
