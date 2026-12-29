@@ -23,6 +23,7 @@ local CreDocument = require("document/credocument")
 local ReaderDogear = require("apps/reader/modules/readerdogear")
 
 local floor = math.floor
+local ceil = math.ceil
 local max = math.max
 local min = math.min
 local concat = table.concat
@@ -611,6 +612,31 @@ local function getOrUpdateProgressBar(cache, width, height, pct, h_settings, pag
     return pb
 end
 
+local function paintReadTicks(bb, bar_x, bar_y, width, height, pct, ticks, last, tick_width, color)
+    if not ticks or pct <= 0 then
+        return
+    end
+    local mirrored = BD.mirroredUILayout()
+    local fill_edge = mirrored and floor(width * (1 - pct)) or ceil(width * pct)
+    local half_tick = floor(tick_width / 2)
+    for i = 1, #ticks do
+        local tick_x = width * (ticks[i] / last)
+        if mirrored then
+            tick_x = width - tick_x
+        end
+        tick_x = floor(tick_x)
+        local on_read
+        if mirrored then
+            on_read = (tick_x + half_tick) >= fill_edge
+        else
+            on_read = (tick_x + half_tick) < fill_edge
+        end
+        if on_read then
+            bb:paintRect(bar_x + tick_x, bar_y, tick_width, height, color)
+        end
+    end
+end
+
 local function freeHeaderCache(view)
     if not view or not view._header_cache then
         return
@@ -788,7 +814,10 @@ local function buildAndPaintHeader(view, bb, x, y, h_settings)
         local pb = getOrUpdateProgressBar(cache, avail_width, pb_height, pct, h_settings, pages, view)
         local pb_size = pb:getSize()
         local pb_actual_h = (pb_size and pb_size.h) or pb_height
-        pb:paintTo(bb, x + left_margin, y + top_padding + max_text_h + pb_margin)
+        local bar_x = x + left_margin
+        local bar_y = y + top_padding + max_text_h + pb_margin
+        pb:paintTo(bb, bar_x, bar_y)
+        paintReadTicks(bb, bar_x, bar_y, avail_width, pb_actual_h, pct, pb.ticks, pb.last, pb.tick_width, pb.bgcolor)
         total_h = total_h + pb_margin + pb_actual_h
     end
 

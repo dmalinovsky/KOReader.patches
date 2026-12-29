@@ -166,11 +166,12 @@ local function benchHeader()
     view.ui.dialog = view.dialog
 
     -- Warmup
+    local noop_bb = { paintRect = function() end }
     for i = 1, 20 do
         view.state.page = i
         view.ui.view.footer.pageno = i
         view.ui.view.footer.percent_finished = i / 1000
-        view:paintTo(nil, 0, 0)
+        view:paintTo(noop_bb, 0, 0)
     end
 
     state.counts.text_new = 0
@@ -193,7 +194,7 @@ local function benchHeader()
         view.state.page = p
         view.ui.view.footer.pageno = p
         view.ui.view.footer.percent_finished = p / 1000
-        view:paintTo(nil, 0, 0)
+        view:paintTo(noop_bb, 0, 0)
     end
     local dt_ms = (os.clock() - t0) * 1000
     local mem_after = collectgarbage("count")

@@ -744,7 +744,14 @@ function M.run()
         }
         edge_view.ui.dialog = edge_view.dialog
 
-        edge_view:paintTo(nil, 0, 0)
+        local painted_rects = {}
+        local mock_bb = {
+            paintRect = function(_, rx, ry, rw, rh, col)
+                painted_rects[#painted_rects + 1] = { x = rx, y = ry, w = rw, h = rh, color = col }
+            end,
+        }
+
+        edge_view:paintTo(mock_bb, 0, 0)
         local left_txt = state_edge.painted_texts[1].text
         check(left_txt:find("4\u{00A0}/\u{00A0}100", 1, true) ~= nil,
             "scroll mode uses footer.pageno when state.page is nil: got " .. tostring(left_txt))
@@ -758,14 +765,48 @@ function M.run()
         check(state_edge.counts.get_toc == 1 and edge_pb.ticks and #edge_pb.ticks == 2
             and edge_pb.ticks[1] == 10 and edge_pb.ticks[2] == 60,
             "chapter markers populate from ui.toc:fillToc() and filter main chapters")
+        check(#painted_rects == 0, "no read-chapter ticks overpainted before first chapter tick (pct=0.04)")
 
         -- Single-pass TextWidget allocation: changing footer.pageno allocates only 1 TextWidget (not 2)
         local text_new_before = state_edge.counts.text_new
         edge_view.ui.view.footer.pageno = 5
-        edge_view:paintTo(nil, 0, 0)
+        edge_view:paintTo(mock_bb, 0, 0)
         check(state_edge.counts.text_new == text_new_before + 1,
             "changing non-truncated header text allocates 1 TextWidget, got " .. tostring(state_edge.counts.text_new - text_new_before))
         check(state_edge.counts.get_toc == 1, "cached ReaderToc markers avoid re-calling fillToc on page turn")
+
+        -- Read-chapter tick overpainting: boundary stays dark, passed tick uses pb.bgcolor (LTR & RTL)
+        painted_rects = {}
+        edge_view.ui.view.footer.pageno = 10
+        edge_view.ui.view.footer.percent_finished = 0.10
+        edge_view:paintTo(mock_bb, 0, 0)
+        check(#painted_rects == 0, "boundary chapter tick at exact fill edge stays dark")
+
+        painted_rects = {}
+        edge_view.ui.view.footer.pageno = 25
+        edge_view.ui.view.footer.percent_finished = 0.25
+        edge_view:paintTo(mock_bb, 0, 0)
+        local expected_ltr_x = edge_pb.x + math.floor(edge_pb.w * (10 / 100))
+        check(#painted_rects == 1
+            and painted_rects[1].x == expected_ltr_x
+            and painted_rects[1].y == edge_pb.y
+            and painted_rects[1].w == edge_view._header_cache.progress_bar.tick_width
+            and painted_rects[1].h == edge_pb.h
+            and painted_rects[1].color == edge_pb.bgcolor,
+            "LTR read chapter tick overpainted in unread bar color while unread tick stays untouched")
+
+        painted_rects = {}
+        state_edge.mirrored_ui = true
+        edge_view:paintTo(mock_bb, 0, 0)
+        state_edge.mirrored_ui = false
+        local expected_rtl_x = edge_pb.x + math.floor(edge_pb.w - edge_pb.w * (10 / 100))
+        check(#painted_rects == 1
+            and painted_rects[1].x == expected_rtl_x
+            and painted_rects[1].y == edge_pb.y
+            and painted_rects[1].w == edge_view._header_cache.progress_bar.tick_width
+            and painted_rects[1].h == edge_pb.h
+            and painted_rects[1].color == edge_pb.bgcolor,
+            "RTL mirrored read chapter tick overpainted in unread bar color")
 
         -- dirtyHeaderStrip overlay guard and onResume/onNetworkConnected hooks
         state_edge.dirty_calls = {}

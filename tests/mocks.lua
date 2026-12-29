@@ -736,6 +736,7 @@ function M.reset(opts)
     package.preload["ui/bidi"] = function()
         return {
             auto = function(s) return s end,
+            mirroredUILayout = function() return state.mirrored_ui == true end,
         }
     end
 
