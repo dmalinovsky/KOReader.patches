@@ -2613,7 +2613,324 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 13 patches", passed))
+    -- 16. 2-pb-patch-sync.lua
+    do
+        local MANIFEST_URL = "https://api.github.com/repos/dmalinovsky/KOReader.patches/contents?ref=main"
+
+        local function blobSha(data)
+            return mocks.sha1("blob " .. #data .. "\0" .. data)
+        end
+
+        local function makeManifestJson(items)
+            local parts = {}
+            for i = 1, #items do
+                local it = items[i]
+                parts[i] = string.format(
+                    '{"type":"%s","name":"%s","size":%d,"sha":"%s","download_url":"%s"}',
+                    it.type or "file",
+                    it.name,
+                    it.size or #(it.content or ""),
+                    it.sha or blobSha(it.content or ""),
+                    it.download_url or ("https://raw.example/" .. it.name)
+                )
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+
+        local function writeFile(path, data)
+            local f = assert(io.open(path, "wb"))
+            f:write(data)
+            f:close()
+        end
+
+        local function readFile(path)
+            local f = io.open(path, "rb")
+            if not f then return nil end
+            local d = f:read("*a")
+            f:close()
+            return d
+        end
+
+        local function hasInkviewCall(state, fn, v)
+            for _, call in ipairs(state.inkview_calls) do
+                if call.fn == fn and (v == nil or call.v == v) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        local function requestedUrl(state, url)
+            for _, req in ipairs(state.http_requests) do
+                if req.url == url then
+                    return true
+                end
+            end
+            return false
+        end
+
+        -- 16a. Non-PocketBook skips menu and Dispatcher
+        do
+            local state = mocks.reset({ is_pocketbook = false })
+            mocks.loadPatch("2-pb-patch-sync.lua")
+            local fm_menu = require("apps/filemanager/filemanagermenu"):new{ menu_items = {} }
+            fm_menu:setUpdateItemTable()
+            check(fm_menu.menu_items.pb_patch_sync == nil, "patch-sync: non-PocketBook skips menu item")
+            check(state.dispatcher_actions.pb_patch_sync == nil, "patch-sync: non-PocketBook skips Dispatcher action")
+        end
+
+        -- 16b. Menu placement in both menus + Dispatcher registration
+        do
+            local state = mocks.reset({ wifi_on = false })
+            mocks.loadPatch("2-pb-patch-sync.lua")
+            local fm_menu = require("apps/filemanager/filemanagermenu"):new{ menu_items = {} }
+            local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+            fm_menu:setUpdateItemTable()
+            reader_menu:setUpdateItemTable()
+            local fm_order = require("ui/elements/filemanager_menu_order")
+            local reader_order = require("ui/elements/reader_menu_order")
+            check(state.dispatcher_actions.pb_patch_sync ~= nil
+                and state.dispatcher_actions.pb_patch_sync.event == "PBPatchSync",
+                "patch-sync: Dispatcher action registered on menu init")
+            check(fm_order.tools[1] == "pb_patch_sync" and fm_order.tools[2] == "----------------------------",
+                "patch-sync: FileManager tools order inserts before separator")
+            check(reader_order.tools[1] == "pb_patch_sync" and reader_order.tools[2] == "----------------------------",
+                "patch-sync: Reader tools order inserts before separator")
+            check(fm_menu.menu_items.pb_patch_sync ~= nil and reader_menu.menu_items.pb_patch_sync ~= nil,
+                "patch-sync: menu item populated on both menus")
+        end
+
+        -- 16c-16g. Filesystem sync tests in temp dir
+        local tmp_dir = mocks.makeTempDir("patch_sync")
+        local ok_sync, err_sync = pcall(function()
+            local pdir = tmp_dir .. "/patches"
+            assert(require("libs/libkoreader-lfs").mkdir(pdir))
+
+            -- 16c. Happy path: up-to-date skip, same-size SHA-1 update, .disabled/.old in-place update,
+            -- new install, removed confirm/cancel, Wi-Fi off BEFORE ConfirmBox, non-patch files untouched
+            do
+                local same_src = "local a = 1\n"
+                local old_same_size = "local b = 1\n"
+                local new_same_size = "local b = 2\n"
+                local dis_old = "local c = 1\n"
+                local dis_new = "local c = 200\n"
+                local old_ext_old = "local d = 1\n"
+                local old_ext_new = "local d = 300\n"
+                local fresh_src = "local e = 5\n"
+
+                writeFile(pdir .. "/2-same.lua", same_src)
+                writeFile(pdir .. "/2-samesize.lua", old_same_size)
+                writeFile(pdir .. "/2-dis.lua.disabled", dis_old)
+                writeFile(pdir .. "/2-oldext.lua.old", old_ext_old)
+                writeFile(pdir .. "/2-removed.lua", "local r = 1\n")
+                writeFile(pdir .. "/2-removed-dis.lua.disabled", "local r = 2\n")
+                writeFile(pdir .. "/.patches_disabled", "")
+                writeFile(pdir .. "/notes.txt", "keep me")
+
+                local responses = {
+                    [MANIFEST_URL] = {
+                        body = makeManifestJson({
+                            { name = "README.md", content = "# ignore" },
+                            { type = "dir", name = "tests", size = 0, sha = "0000", download_url = "" },
+                            { name = "2-same.lua", content = same_src },
+                            { name = "2-samesize.lua", content = new_same_size },
+                            { name = "2-dis.lua", content = dis_new },
+                            { name = "2-oldext.lua", content = old_ext_new },
+                            { name = "2-new.lua", content = fresh_src },
+                        }),
+                    },
+                    ["https://raw.example/2-same.lua"] = { body = same_src },
+                    ["https://raw.example/2-samesize.lua"] = { body = new_same_size },
+                    ["https://raw.example/2-dis.lua"] = { body = dis_new },
+                    ["https://raw.example/2-oldext.lua"] = { body = old_ext_new },
+                    ["https://raw.example/2-new.lua"] = { body = fresh_src },
+                }
+
+                local state = mocks.reset({
+                    wifi_on = false,
+                    wifi_connected = false,
+                    route_ready_after = 3,
+                    patches_dir = pdir,
+                    real_fs_dir = tmp_dir,
+                    http_responses = responses,
+                })
+                mocks.loadPatch("2-pb-patch-sync.lua")
+                local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+                reader_menu:setUpdateItemTable()
+
+                check(reader_menu:onPBPatchSync() == true, "patch-sync: Dispatcher handler returns true")
+                check(#state.shown_widgets == 1 and state.shown_widgets[1].text == "Syncing user patches..."
+                    and #state.http_requests == 0,
+                    "patch-sync: shows status banner and defers via tickAfterNext")
+
+                mocks.advanceTime(0)
+
+                -- Wi-Fi lifecycle: connected with route wait and powered OFF before ConfirmBox
+                check(hasInkviewCall(state, "WiFiPower", 1)
+                    and hasExecCall(state, "/ebrmain/bin/netagent net on </dev/null >/dev/null 2>&1 &", true)
+                    and hasInkviewCall(state, "NetConnect")
+                    and state.is_connected_calls == 3,
+                    "patch-sync: enables Wi-Fi and waits for PocketBook route/res_init")
+                check(hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                    and hasInkviewCall(state, "WiFiPower", 0)
+                    and not hasInkviewCall(state, "NetDisconnect")
+                    and state.wifi_connected == false,
+                    "patch-sync: powers Wi-Fi off before showing removal confirmation")
+
+                -- File sync results
+                check(not requestedUrl(state, "https://raw.example/2-same.lua"),
+                    "patch-sync: skips downloading up-to-date patch (size + SHA-1 match)")
+                check(readFile(pdir .. "/2-samesize.lua") == new_same_size,
+                    "patch-sync: detects and updates same-size edited patch via Git blob SHA-1")
+                check(readFile(pdir .. "/2-dis.lua.disabled") == dis_new and readFile(pdir .. "/2-dis.lua") == nil,
+                    "patch-sync: updates .disabled patch in place while keeping it disabled")
+                check(readFile(pdir .. "/2-oldext.lua.old") == old_ext_new and readFile(pdir .. "/2-oldext.lua") == nil,
+                    "patch-sync: updates .old patch in place while keeping it disabled")
+                check(readFile(pdir .. "/2-new.lua") == fresh_src,
+                    "patch-sync: installs new repo patch as active .lua")
+                check(state.counts.fsync_file == 4 and state.counts.fsync_dir == 4,
+                    "patch-sync: atomically writes each updated/installed patch with fsync")
+
+                -- ConfirmBox for removed patches; cancel first, then test confirm
+                local cbox = state.shown_widgets[#state.shown_widgets]
+                check(cbox and cbox._is_confirmbox
+                    and cbox.text:find("2-removed.lua", 1, true) ~= nil
+                    and cbox.text:find("2-removed-dis.lua.disabled", 1, true) ~= nil
+                    and cbox.text:find("notes.txt", 1, true) == nil
+                    and cbox.text:find(".patches_disabled", 1, true) == nil,
+                    "patch-sync: prompts to delete removed active and disabled patches while ignoring non-patch files")
+
+                cbox.cancel_callback()
+                check(readFile(pdir .. "/2-removed.lua") ~= nil and readFile(pdir .. "/2-removed-dis.lua.disabled") ~= nil,
+                    "patch-sync: canceling deletion keeps removed patches")
+                check(#state.restart_prompts == 1
+                    and state.restart_prompts[1].text:find("Installed: 2-new.lua", 1, true) ~= nil
+                    and state.restart_prompts[1].text:find("Updated:", 1, true) ~= nil,
+                    "patch-sync: prompts for restart after installs/updates even if deletion canceled")
+
+                -- Re-run and confirm deletion
+                state.restart_prompts = {}
+                state.shown_widgets = {}
+                state.http_requests = {}
+                state.counts.fsync_dir = 0
+                reader_menu:onPBPatchSync()
+                mocks.advanceTime(0)
+                local cbox2 = state.shown_widgets[#state.shown_widgets]
+                check(cbox2 and cbox2._is_confirmbox, "patch-sync: prompts again for still-present removed patches")
+                cbox2.ok_callback()
+                check(readFile(pdir .. "/2-removed.lua") == nil
+                    and readFile(pdir .. "/2-removed-dis.lua.disabled") == nil
+                    and readFile(pdir .. "/.patches_disabled") == ""
+                    and readFile(pdir .. "/notes.txt") == "keep me",
+                    "patch-sync: confirming deletion removes only removed patches")
+                check(state.counts.fsync_dir == 1 and #state.restart_prompts == 1
+                    and state.restart_prompts[1].text:find("Deleted: 2-removed-dis.lua.disabled, 2-removed.lua", 1, true) ~= nil,
+                    "patch-sync: fsyncs directory and asks for restart after deleting removed patches")
+
+                -- Third run: everything up to date
+                state.restart_prompts = {}
+                state.shown_widgets = {}
+                reader_menu:onPBPatchSync()
+                mocks.advanceTime(0)
+                check(#state.restart_prompts == 0
+                    and state.shown_widgets[#state.shown_widgets].text == "Patches are up to date",
+                    "patch-sync: shows up-to-date toast with no restart prompt when clean")
+            end
+
+            -- 16d. Integrity checks: bad SHA-1 and invalid Lua syntax do not overwrite local files
+            do
+                local orig_a = "local ok_a = 1\n"
+                local orig_b = "local ok_b = 1\n"
+                local bad_syntax = "local broken = (\n"
+                writeFile(pdir .. "/2-same.lua", orig_a)
+                writeFile(pdir .. "/2-samesize.lua", orig_b)
+
+                local state = mocks.reset({
+                    wifi_on = true,
+                    wifi_connected = true,
+                    patches_dir = pdir,
+                    real_fs_dir = tmp_dir,
+                    http_responses = {
+                        [MANIFEST_URL] = {
+                            body = makeManifestJson({
+                                { name = "2-same.lua", size = 99, sha = "deadbeef", download_url = "https://raw.example/badsha" },
+                                { name = "2-samesize.lua", content = bad_syntax, download_url = "https://raw.example/badsyn" },
+                                { name = "2-dis.lua", content = readFile(pdir .. "/2-dis.lua.disabled") },
+                                { name = "2-oldext.lua", content = readFile(pdir .. "/2-oldext.lua.old") },
+                                { name = "2-new.lua", content = readFile(pdir .. "/2-new.lua") },
+                            }),
+                        },
+                        ["https://raw.example/badsha"] = { body = "local tampered = 1\n" },
+                        ["https://raw.example/badsyn"] = { body = bad_syntax },
+                    },
+                })
+                mocks.loadPatch("2-pb-patch-sync.lua")
+                local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+                reader_menu:setUpdateItemTable()
+                reader_menu:onPBPatchSync()
+                mocks.advanceTime(0)
+
+                check(readFile(pdir .. "/2-same.lua") == orig_a and readFile(pdir .. "/2-samesize.lua") == orig_b,
+                    "patch-sync: rejects SHA-1 mismatch and Lua syntax errors without overwriting local files")
+                check(#state.restart_prompts == 0
+                    and state.shown_widgets[#state.shown_widgets].text:find("Failed: 2-same.lua, 2-samesize.lua", 1, true) ~= nil,
+                    "patch-sync: reports failed downloads and skips restart prompt when nothing succeeded")
+                check(state.wifi_disable_calls == 1,
+                    "patch-sync: silently updates NetworkMgr state when Wi-Fi was already connected")
+            end
+
+            -- 16e. Safety guard: empty repo response aborts without prompting to delete local patches
+            do
+                local state = mocks.reset({
+                    wifi_on = true,
+                    wifi_connected = true,
+                    patches_dir = pdir,
+                    real_fs_dir = tmp_dir,
+                    http_responses = {
+                        [MANIFEST_URL] = { body = "[]" },
+                    },
+                })
+                mocks.loadPatch("2-pb-patch-sync.lua")
+                local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+                reader_menu:setUpdateItemTable()
+                reader_menu:onPBPatchSync()
+                mocks.advanceTime(0)
+
+                local last_w = state.shown_widgets[#state.shown_widgets]
+                check(last_w and not last_w._is_confirmbox
+                    and last_w.text:find("No patches found in repository", 1, true) ~= nil,
+                    "patch-sync: empty repo listing aborts safely without delete prompt")
+            end
+
+            -- 16f. Wi-Fi connect failure shows toast and powers Wi-Fi off
+            do
+                local state = mocks.reset({
+                    wifi_on = false,
+                    wifi_connected = false,
+                    net_connect_ret = -1,
+                    patches_dir = pdir,
+                    real_fs_dir = tmp_dir,
+                })
+                mocks.loadPatch("2-pb-patch-sync.lua")
+                local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+                reader_menu:setUpdateItemTable()
+                reader_menu:onPBPatchSync()
+                mocks.advanceTime(0)
+
+                check(#state.http_requests == 0
+                    and hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                    and hasInkviewCall(state, "WiFiPower", 0)
+                    and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi",
+                    "patch-sync: Wi-Fi connect failure powers radio off and shows failure toast")
+            end
+        end)
+        mocks.removeDirRecursive(tmp_dir)
+        if not ok_sync then
+            error(err_sync, 0)
+        end
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 14 patches", passed))
 end
 
 return M

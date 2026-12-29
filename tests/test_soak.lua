@@ -23,6 +23,7 @@ local PATCH_FILES = {
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
     "2-pb-open-drm-native.lua",
+    "2-pb-patch-sync.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-pb-syslogger.lua",
     "2-reader-header.lua",
@@ -504,8 +505,8 @@ function M.run(cycles)
         string.format("expected 0 active standby holds before shutdown, got %d", state.standby_prevent_count))
     check(#menu_order.setting == 3,
         string.format("expected 3 header entries in menu_order.setting, got %d", #menu_order.setting))
-    check(#menu_order.tools == 4 and #fm_menu_order.tools == 3,
-        string.format("expected 4/3 tools entries in reader/fm menu order, got %d/%d",
+    check(#menu_order.tools == 5 and #fm_menu_order.tools == 4,
+        string.format("expected 5/4 tools entries in reader/fm menu order, got %d/%d",
             #menu_order.tools, #fm_menu_order.tools))
 
     -- Shutdown cleanup check

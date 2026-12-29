@@ -116,6 +116,11 @@ local MOCKED_MODULES = {
     "datetime",
     "listmenu",
     "bookinfomanager",
+    "socket.http",
+    "socket",
+    "socketutil",
+    "json",
+    "ffi/sha2",
 }
 
 local function utf8LenAndPrefix(s, max_chars)
@@ -269,6 +274,8 @@ function M.reset(opts)
         exec_calls = {},
         exec_handler = nil,
         data_dir = opts.data_dir or ".",
+        patches_dir = opts.patches_dir or ((opts.data_dir or ".") .. "/patches"),
+        real_fs_dir = opts.real_fs_dir,
         files = opts.files or {},
         archives = opts.archives or {},
         fm_open_calls = {},
@@ -277,6 +284,11 @@ function M.reset(opts)
         dispatcher_actions = {},
         plugin_patch_funcs = {},
         bookinfo_settings = opts.bookinfo_settings or {},
+        restart_prompts = {},
+        http_requests = {},
+        http_responses = opts.http_responses or {},
+        route_ready_after = opts.route_ready_after,
+        is_connected_calls = 0,
         counts = {
             text_new = 0,
             text_free = 0,
@@ -837,6 +849,9 @@ function M.reset(opts)
     function UIManager:getTopmostVisibleWidget()
         return state.topmost_widget
     end
+    function UIManager:askForRestart(text)
+        table.insert(state.restart_prompts, { text = text })
+    end
     package.preload["ui/uimanager"] = function() return UIManager end
 
     package.preload["ui/network/manager"] = function()
@@ -860,6 +875,10 @@ function M.reset(opts)
                 return state.wifi_on
             end,
             isConnected = function()
+                state.is_connected_calls = state.is_connected_calls + 1
+                if state.route_ready_after and state.wifi_connected then
+                    return state.is_connected_calls >= state.route_ready_after
+                end
                 return state.wifi_connected
             end,
             turnOffWifi = function(_, complete_callback)
@@ -1279,6 +1298,9 @@ function M.reset(opts)
             getDataDir = function()
                 return state.data_dir
             end,
+            getPatchesDir = function()
+                return state.patches_dir
+            end,
         }
     end
 
@@ -1286,13 +1308,29 @@ function M.reset(opts)
         return {
             attributes = function(path, attr)
                 local mode = state.files[path]
+                local size
+                if not mode and state.real_fs_dir and path:sub(1, #state.real_fs_dir) == state.real_fs_dir then
+                    local f = io.open(path, "rb")
+                    if f then
+                        local ok_read = f:read(0)
+                        if ok_read ~= nil then
+                            mode = "file"
+                            size = f:seek("end") or 0
+                        else
+                            mode = "directory"
+                        end
+                        f:close()
+                    end
+                end
                 if not mode then
                     return nil
                 end
                 if attr == "mode" then
                     return mode
+                elseif attr == "size" then
+                    return size
                 end
-                return { mode = mode }
+                return { mode = mode, size = size }
             end,
             mkdir = function(path)
                 return C.mkdir(path, 493) == 0
@@ -1311,6 +1349,217 @@ function M.reset(opts)
                     i = i + 1
                     return entries[i]
                 end
+            end,
+        }
+    end
+
+    local bit = require("bit")
+    local band, bor, bxor, bnot, lshift, rshift, rol = bit.band, bit.bor, bit.bxor, bit.bnot, bit.lshift, bit.rshift, bit.rol
+    local function sha1Hex(msg)
+        local len = #msg
+        local bit_len = len * 8
+        local pad_len = (55 - len) % 64
+        local padded = msg .. "\128" .. string.rep("\0", pad_len)
+            .. string.char(
+                0, 0, 0, 0,
+                band(rshift(bit_len, 24), 0xFF),
+                band(rshift(bit_len, 16), 0xFF),
+                band(rshift(bit_len, 8), 0xFF),
+                band(bit_len, 0xFF)
+            )
+        local h0, h1, h2, h3, h4 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+        local w = {}
+        for chunk = 1, #padded, 64 do
+            for j = 0, 15 do
+                local b1, b2, b3, b4 = padded:byte(chunk + j * 4, chunk + j * 4 + 3)
+                w[j] = bor(lshift(b1, 24), lshift(b2, 16), lshift(b3, 8), b4)
+            end
+            for j = 16, 79 do
+                w[j] = rol(bxor(w[j - 3], w[j - 8], w[j - 14], w[j - 16]), 1)
+            end
+            local a, b, c, d, e = h0, h1, h2, h3, h4
+            for j = 0, 79 do
+                local f, k
+                if j < 20 then
+                    f, k = bor(band(b, c), band(bnot(b), d)), 0x5A827999
+                elseif j < 40 then
+                    f, k = bxor(b, c, d), 0x6ED9EBA1
+                elseif j < 60 then
+                    f, k = bor(band(b, c), band(b, d), band(c, d)), 0x8F1BBCDC
+                else
+                    f, k = bxor(b, c, d), 0xCA62C1D6
+                end
+                local tmp = (rol(a, 5) + f + e + k + w[j]) % 4294967296
+                e, d, c, b, a = d, c, rol(b, 30), a, tmp
+            end
+            h0 = (h0 + a) % 4294967296
+            h1 = (h1 + b) % 4294967296
+            h2 = (h2 + c) % 4294967296
+            h3 = (h3 + d) % 4294967296
+            h4 = (h4 + e) % 4294967296
+        end
+        return string.format("%08x%08x%08x%08x%08x", h0, h1, h2, h3, h4)
+    end
+    M.sha1 = sha1Hex
+    package.preload["ffi/sha2"] = function()
+        return { sha1 = sha1Hex }
+    end
+
+    package.preload["socket"] = function()
+        return {
+            skip = function(n, ...)
+                return select(n + 1, ...)
+            end,
+        }
+    end
+
+    package.preload["socketutil"] = function()
+        return {
+            LARGE_BLOCK_TIMEOUT = 10,
+            LARGE_TOTAL_TIMEOUT = 30,
+            set_timeout = function() end,
+            reset_timeout = function() end,
+            table_sink = function(t)
+                return function(chunk)
+                    if chunk then
+                        t[#t + 1] = chunk
+                    end
+                    return 1
+                end
+            end,
+        }
+    end
+
+    package.preload["socket.http"] = function()
+        return {
+            request = function(req)
+                table.insert(state.http_requests, {
+                    url = req.url,
+                    method = req.method,
+                    headers = req.headers,
+                })
+                local resp = state.http_responses[req.url]
+                if type(resp) == "function" then
+                    resp = resp(req)
+                end
+                if not resp then
+                    return nil, 404, {}, "HTTP/1.1 404 Not Found"
+                end
+                local code = resp.code or 200
+                if resp.body and req.sink then
+                    req.sink(resp.body)
+                    req.sink(nil)
+                end
+                return 1, code, resp.headers or {}, resp.status or ("HTTP/1.1 " .. tostring(code))
+            end,
+        }
+    end
+
+    package.preload["json"] = function()
+        local function skipWs(s, i)
+            return s:match("^%s*()", i)
+        end
+        local parseValue
+        local function parseString(s, i)
+            i = i + 1
+            local out = {}
+            while i <= #s do
+                local c = s:sub(i, i)
+                if c == '"' then
+                    return table.concat(out), i + 1
+                elseif c == "\\" then
+                    local esc = s:sub(i + 1, i + 1)
+                    local map = { ['"'] = '"', ["\\"] = "\\", ["/"] = "/", n = "\n", r = "\r", t = "\t" }
+                    out[#out + 1] = map[esc] or esc
+                    i = i + 2
+                else
+                    out[#out + 1] = c
+                    i = i + 1
+                end
+            end
+            error("unterminated JSON string")
+        end
+        local function parseArray(s, i)
+            local arr = {}
+            i = skipWs(s, i + 1)
+            if s:sub(i, i) == "]" then
+                return arr, i + 1
+            end
+            while true do
+                local val
+                val, i = parseValue(s, i)
+                arr[#arr + 1] = val
+                i = skipWs(s, i)
+                local sep = s:sub(i, i)
+                if sep == "]" then
+                    return arr, i + 1
+                elseif sep == "," then
+                    i = skipWs(s, i + 1)
+                else
+                    error("invalid JSON array")
+                end
+            end
+        end
+        local function parseObject(s, i)
+            local obj = {}
+            i = skipWs(s, i + 1)
+            if s:sub(i, i) == "}" then
+                return obj, i + 1
+            end
+            while true do
+                if s:sub(i, i) ~= '"' then
+                    error("invalid JSON object key")
+                end
+                local key, val
+                key, i = parseString(s, i)
+                i = skipWs(s, i)
+                if s:sub(i, i) ~= ":" then
+                    error("expected ':' in JSON object")
+                end
+                val, i = parseValue(s, skipWs(s, i + 1))
+                obj[key] = val
+                i = skipWs(s, i)
+                local sep = s:sub(i, i)
+                if sep == "}" then
+                    return obj, i + 1
+                elseif sep == "," then
+                    i = skipWs(s, i + 1)
+                else
+                    error("invalid JSON object")
+                end
+            end
+        end
+        parseValue = function(s, i)
+            i = skipWs(s, i)
+            local c = s:sub(i, i)
+            if c == '"' then
+                return parseString(s, i)
+            elseif c == "[" then
+                return parseArray(s, i)
+            elseif c == "{" then
+                return parseObject(s, i)
+            elseif s:sub(i, i + 3) == "true" then
+                return true, i + 4
+            elseif s:sub(i, i + 4) == "false" then
+                return false, i + 5
+            elseif s:sub(i, i + 3) == "null" then
+                return nil, i + 4
+            else
+                local num_str, next_i = s:match("^(%-?%d+%.?%d*[eE]?[%+%-]?%d*)()", i)
+                local num = tonumber(num_str)
+                if num then
+                    return num, next_i
+                end
+                error("invalid JSON value at " .. tostring(i))
+            end
+        end
+        return {
+            decode = function(s)
+                if type(s) ~= "string" then
+                    error("expected string")
+                end
+                local val = parseValue(s, 1)
+                return val
             end,
         }
     end

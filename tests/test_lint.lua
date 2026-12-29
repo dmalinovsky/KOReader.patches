@@ -10,6 +10,7 @@ local EXPECTED_PATCHES = {
     "2-pb-color-ratio-refresh.lua",
     "2-pb-frontlight-sync.lua",
     "2-pb-open-drm-native.lua",
+    "2-pb-patch-sync.lua",
     "2-pb-send-to-pocketbook.lua",
     "2-pb-syslogger.lua",
     "2-reader-header.lua",
@@ -84,6 +85,14 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+        elseif name == "2-pb-patch-sync.lua" then
+            check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
+            check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+            check(package.loaded["socket.http"] == nil, name .. " must not eagerly require socket.http at load time")
+            check(package.loaded["ffi/sha2"] == nil, name .. " must not eagerly require ffi/sha2 at load time")
+            check(package.loaded["json"] == nil, name .. " must not eagerly require json at load time")
+            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
+            check(package.loaded["ui/widget/confirmbox"] == nil, name .. " must not eagerly require ConfirmBox at load time")
         elseif name == "2-fb2-prettify.lua" then
             check(package.loaded["ffi/archiver"] == nil, name .. " must not eagerly require ffi/archiver at load time")
             check(package.loaded["ffi/util"] == nil, name .. " must not eagerly require ffi/util at load time")
@@ -105,16 +114,18 @@ function M.run()
     local open_drm_src = readAll(mocks.REPO_ROOT .. "/2-pb-open-drm-native.lua")
     check(open_drm_src:match("ffi%.load") == nil, "2-pb-open-drm-native.lua must use require('ffi/inkview'), not ffi.load")
 
-    local s2pb_src = readAll(mocks.REPO_ROOT .. "/2-pb-send-to-pocketbook.lua")
-    check(s2pb_src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,
-        "2-pb-send-to-pocketbook.lua must start netagent net on detached in background")
-    check(s2pb_src:find("NetDisconnect", 1, true) == nil,
-        "2-pb-send-to-pocketbook.lua must not call NetDisconnect")
-    check(s2pb_src:match('" net off >/dev/null 2>&1"') ~= nil,
-        "2-pb-send-to-pocketbook.lua must call synchronous netagent net off")
-    check(s2pb_src:find('" wifi off', 1, true) == nil,
-        "2-pb-send-to-pocketbook.lua must not call netagent wifi off")
-    check(s2pb_src:match("ffi%.load") == nil, "2-pb-send-to-pocketbook.lua must use require('ffi/inkview'), not ffi.load")
+    for _, wifi_patch in ipairs({ "2-pb-send-to-pocketbook.lua", "2-pb-patch-sync.lua" }) do
+        local src = readAll(mocks.REPO_ROOT .. "/" .. wifi_patch)
+        check(src:match('" net on </dev/null >/dev/null 2>&1 &"') ~= nil,
+            wifi_patch .. " must start netagent net on detached in background")
+        check(src:find("NetDisconnect", 1, true) == nil,
+            wifi_patch .. " must not call NetDisconnect")
+        check(src:match('" net off >/dev/null 2>&1"') ~= nil,
+            wifi_patch .. " must call synchronous netagent net off")
+        check(src:find('" wifi off', 1, true) == nil,
+            wifi_patch .. " must not call netagent wifi off")
+        check(src:match("ffi%.load") == nil, wifi_patch .. " must use require('ffi/inkview'), not ffi.load")
+    end
 
     local syslogger_src = readAll(mocks.REPO_ROOT .. "/2-pb-syslogger.lua")
     check(syslogger_src:match("scheduleIn") == nil,
