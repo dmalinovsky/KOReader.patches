@@ -1,6 +1,7 @@
 -- Prettify Russian typography (dashes, guillemets, ellipses, apostrophes,
--- spacing) via Reader Tools > Prettify FB2, and convert matching <p> separator
--- lines to <subtitle> from the Highlight dialog, for UTF-8 .fb2 and .fb2.zip.
+-- spacing) and convert *** <p> separator lines to <subtitle> via Reader
+-- Tools > Prettify FB2, plus manual Highlight > Convert to subtitle for
+-- UTF-8 .fb2 and .fb2.zip.
 local ReaderHighlight = require("apps/reader/modules/readerhighlight")
 local ReaderMenu = require("apps/reader/modules/readermenu")
 local UIManager = require("ui/uimanager")
@@ -10,6 +11,8 @@ local _ = require("gettext")
 local HIGHLIGHT_ITEM_ID = "09_fb2_mark_subtitle"
 local TOOLS_MENU_ID = "fb2_prettify"
 local TOAST_TIMEOUT_S = 2
+local DEFAULT_SUBTITLE_TEXT = "***"
+local DEFAULT_SUBTITLE_CLOSE = ">" .. DEFAULT_SUBTITLE_TEXT .. "</subtitle>"
 
 -- UTF-8 byte constants (ASCII-only source keeps file -i as text/plain)
 local UTF8_NBSP = "\194\160"      -- U+00A0
@@ -284,6 +287,35 @@ local function extractMatchingInner(inner)
         text = util.htmlEntitiesToUtf8(text)
     end
     return trimSpaces(text)
+end
+
+local function isDefaultSubtitleText(text)
+    if not text then
+        return false
+    end
+    local len = #text
+    if len < 3 or text:byte(1) ~= 0x2A or text:byte(len) ~= 0x2A then
+        return false
+    end
+    local stars = 0
+    local i = 1
+    while i <= len do
+        local b = text:byte(i)
+        if b == 0x2A then -- '*'
+            stars = stars + 1
+            if stars > 3 then
+                return false
+            end
+            i = i + 1
+        elseif b == 0x20 or b == 0x09 or b == 0x0A or b == 0x0D then
+            i = i + 1
+        elseif b == 0xC2 and i + 1 <= len and text:byte(i + 1) == 0xA0 then -- UTF-8 NBSP
+            i = i + 2
+        else
+            return false
+        end
+    end
+    return stars == 3
 end
 
 -- Shared <body>...</body> XML walker (skips comments before <body>)
@@ -1186,6 +1218,8 @@ end
 
 local function prettifyBody(xml, p, body_end, out)
     local changed = 0
+    local sub_changed = 0
+    local title_depth = 0
     while p < body_end do
         local lt = xml:find("<", p, true)
         if not lt or lt >= body_end then
@@ -1202,6 +1236,28 @@ local function prettifyBody(xml, p, body_end, out)
             local next_pos = close_cd and math.min(close_cd + 3, body_end) or body_end
             out[#out + 1] = xml:sub(p, next_pos - 1)
             p = next_pos
+        elseif xml:find("^<title[>%s]", lt) then
+            local gt = xml:find(">", lt + 6, true)
+            if not gt or gt >= body_end then
+                out[#out + 1] = xml:sub(p, body_end - 1)
+                break
+            end
+            if xml:byte(gt - 1) ~= 0x2F then
+                title_depth = title_depth + 1
+            end
+            out[#out + 1] = xml:sub(p, gt)
+            p = gt + 1
+        elseif xml:find("^</title%s*>", lt) then
+            local gt = xml:find(">", lt + 7, true)
+            if not gt or gt >= body_end then
+                out[#out + 1] = xml:sub(p, body_end - 1)
+                break
+            end
+            if title_depth > 0 then
+                title_depth = title_depth - 1
+            end
+            out[#out + 1] = xml:sub(p, gt)
+            p = gt + 1
         else
             local tag_name = xml:match("^<([%a][%w%-]*)[>%s]", lt)
             if tag_name and BLOCK_TEXT_TAGS[tag_name] then
@@ -1218,14 +1274,26 @@ local function prettifyBody(xml, p, body_end, out)
                     p = gt + 1
                 else
                     local inner = xml:sub(gt + 1, close_pos - 1)
-                    local new_inner, did_change = prettifyBlockInner(inner)
-                    if did_change then
-                        out[#out + 1] = xml:sub(p, gt)
-                        out[#out + 1] = new_inner
-                        out[#out + 1] = close_tag
-                        changed = changed + 1
+                    if tag_name == "p" and title_depth == 0
+                        and (inner:find("*", 1, true) or inner:find("&#", 1, true))
+                        and isDefaultSubtitleText(extractMatchingInner(inner))
+                    then
+                        local attrs = xml:sub(lt + 2, gt - 1)
+                        out[#out + 1] = xml:sub(p, lt - 1)
+                        out[#out + 1] = "<subtitle"
+                        out[#out + 1] = attrs
+                        out[#out + 1] = DEFAULT_SUBTITLE_CLOSE
+                        sub_changed = sub_changed + 1
                     else
-                        out[#out + 1] = xml:sub(p, close_pos + #close_tag - 1)
+                        local new_inner, did_change = prettifyBlockInner(inner)
+                        if did_change then
+                            out[#out + 1] = xml:sub(p, gt)
+                            out[#out + 1] = new_inner
+                            out[#out + 1] = close_tag
+                            changed = changed + 1
+                        else
+                            out[#out + 1] = xml:sub(p, close_pos + #close_tag - 1)
+                        end
                     end
                     p = close_pos + #close_tag
                 end
@@ -1235,11 +1303,19 @@ local function prettifyBody(xml, p, body_end, out)
             end
         end
     end
-    return changed
+    return changed, sub_changed
 end
 
 local function prettifyFb2Content(xml)
-    return transformBodies(xml, prettifyBody)
+    local prettified = 0
+    local subtitles = 0
+    local new_xml = transformBodies(xml, function(src, p, body_end, out)
+        local p_cnt, s_cnt = prettifyBody(src, p, body_end, out)
+        prettified = prettified + p_cnt
+        subtitles = subtitles + s_cnt
+        return p_cnt + s_cnt
+    end)
+    return new_xml, prettified + subtitles, prettified, subtitles
 end
 
 -- Shared UI feedback and rewrite runner
@@ -1268,7 +1344,7 @@ local function applyRewrite(ui, transform_fn, empty_msg, result_msg_fn)
         return
     end
 
-    local new_xml, count = transform_fn(xml)
+    local new_xml, count, extra1, extra2 = transform_fn(xml)
     xml = nil
     if count == 0 then
         showToast(empty_msg)
@@ -1287,7 +1363,7 @@ local function applyRewrite(ui, transform_fn, empty_msg, result_msg_fn)
         if not write_ok then
             showToast(_("Failed to update FB2 file"))
         else
-            showToast(result_msg_fn(count))
+            showToast(result_msg_fn(count, extra1, extra2))
         end
     end
 
@@ -1310,17 +1386,33 @@ local function applySubtitleConversion(ui, target_text)
     )
 end
 
+local function formatPrettifyToast(_total, prettified, subtitles)
+    local p_part
+    if prettified > 0 then
+        p_part = prettified == 1
+            and _("Prettified 1 paragraph")
+            or string.format(_("Prettified %d paragraphs"), prettified)
+        if subtitles == 0 then
+            return p_part
+        end
+    end
+    if not p_part then
+        return subtitles == 1
+            and _("Converted 1 subtitle")
+            or string.format(_("Converted %d subtitles"), subtitles)
+    end
+    local s_part = subtitles == 1
+        and _("converted 1 subtitle")
+        or string.format(_("converted %d subtitles"), subtitles)
+    return p_part .. ", " .. s_part
+end
+
 local function applyPrettify(ui)
     applyRewrite(
         ui,
         prettifyFb2Content,
         _("FB2 typography is already clean"),
-        function(count)
-            if count == 1 then
-                return _("Prettified 1 paragraph")
-            end
-            return string.format(_("Prettified %d paragraphs"), count)
-        end
+        formatPrettifyToast
     )
 end
 
@@ -1343,7 +1435,7 @@ local function showSubtitleDialog(ui, initial_text)
     dlg = InputDialog:new{
         title = _("Convert <p> line to <subtitle>"),
         input = initial_text,
-        input_hint = "***",
+        input_hint = DEFAULT_SUBTITLE_TEXT,
         buttons = {
             {
                 {
@@ -1426,7 +1518,7 @@ ReaderMenu.setUpdateItemTable = function(self)
             loadRuntimeDeps()
             local ui = self.ui
             UIManager:show(ConfirmBox:new{
-                text = _("Prettify FB2 typography?\n\nThis rewrites the file in place (dashes, guillemets, ellipses, apostrophes, spacing) and reloads the book."),
+                text = _("Prettify FB2 typography?\n\nThis rewrites the file in place (dashes, guillemets, ellipses, apostrophes, spacing, *** subtitles) and reloads the book."),
                 ok_text = _("Prettify"),
                 ok_callback = function()
                     applyPrettify(ui)

@@ -2601,6 +2601,92 @@ function M.run()
                     "Prettify FB2 formats .fb2.zip body paragraph")
                 check(state.shown_widgets[#state.shown_widgets].text == "Prettified 1 paragraph",
                     "singular toast for 1 prettified paragraph")
+
+                -- 15h. Prettify FB2 also converts default *** <p> separators (with/without spaces/NBSP) to <subtitle>***</subtitle>
+                local combo_fb2 = tmp_dir .. "/combo.fb2"
+                local combo_src = '<?xml version="1.0" encoding="utf-8"?>\n'
+                    .. '<FictionBook>\n'
+                    .. '<description><annotation><p>***</p></annotation></description>\n'
+                    .. '<body>\n'
+                    .. '<!-- <p>***</p> -->\n'
+                    .. '<section>\n'
+                    .. '<title><p>***</p><p>- "Глава"</p></title>\n'
+                    .. '<p>***</p>\n'
+                    .. '<p>* * *</p>\n'
+                    .. '<p> *  *   * </p>\n'
+                    .. '<p>*&nbsp;*&nbsp;*</p>\n'
+                    .. '<p id="sep"><strong>* * *</strong></p>\n'
+                    .. '<p>&#42; &#42; &#42;</p>\n'
+                    .. '<p>**</p>\n'
+                    .. '<p>****</p>\n'
+                    .. '<p>* * * *</p>\n'
+                    .. '<p>*** text</p>\n'
+                    .. '<p>* * *<a l:href="#n1">1</a></p>\n'
+                    .. '<p>- "Привет"...</p>\n'
+                    .. '</section>\n'
+                    .. '</body>\n'
+                    .. '<binary id="c"><p>***</p></binary>\n'
+                    .. '</FictionBook>\n'
+                writeFile(combo_fb2, combo_src)
+                ui.document = { file = combo_fb2, is_fb2 = true }
+                reloads = 0
+                renamed_pairs = {}
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                local combo_out = readFile(combo_fb2)
+                check(reloads == 1 and #renamed_pairs == 1,
+                    "Prettify FB2 combined rewrite performs single atomic write and reload")
+                check(combo_out:find('<subtitle id="sep">***</subtitle>', 1, true) ~= nil,
+                    "Prettify FB2 preserves attributes and normalizes inline-wrapped * * * to <subtitle>***</subtitle>")
+                local _, combo_sub_cnt = combo_out:gsub("<subtitle[^>]*>%*%*%*</subtitle>", "")
+                check(combo_sub_cnt == 6,
+                    "Prettify FB2 converts all 6 default *** variants, got " .. tostring(combo_sub_cnt))
+                check(combo_out:find('<title><p>***</p><p>' .. MDASH .. NBSP .. LAQUO .. 'Глава' .. RAQUO .. '</p></title>', 1, true) ~= nil,
+                    "Prettify FB2 skips *** inside <title> while still prettifying sibling <title><p>")
+                check(combo_out:find('<p>**</p>', 1, true) ~= nil
+                    and combo_out:find('<p>****</p>', 1, true) ~= nil
+                    and combo_out:find('<p>* * * *</p>', 1, true) ~= nil
+                    and combo_out:find('<p>*** text</p>', 1, true) ~= nil
+                    and combo_out:find('<p>* * *<a l:href="#n1">1</a></p>', 1, true) ~= nil
+                    and combo_out:find('<description><annotation><p>***</p></annotation></description>', 1, true) ~= nil
+                    and combo_out:find('<!-- <p>***</p> -->', 1, true) ~= nil
+                    and combo_out:find('<binary id="c"><p>***</p></binary>', 1, true) ~= nil,
+                    "Prettify FB2 leaves non-3-star, mixed, link, <description>, comment, and <binary> <p> untouched")
+                check(state.shown_widgets[#state.shown_widgets].text == "Prettified 2 paragraphs, converted 6 subtitles",
+                    "combined toast reports both prettified paragraphs and converted subtitles, got "
+                        .. tostring(state.shown_widgets[#state.shown_widgets].text))
+
+                -- Pass-2 idempotency on combined file
+                reloads = 0
+                renamed_pairs = {}
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                check(reloads == 0 and #renamed_pairs == 0 and readFile(combo_fb2) == combo_out,
+                    "second Prettify FB2 pass on combined file is idempotent")
+                check(state.shown_widgets[#state.shown_widgets].text == "FB2 typography is already clean",
+                    "second pass on combined file shows already-clean toast")
+
+                -- Subtitles-only toasts (singular and plural)
+                local sub1_fb2 = tmp_dir .. "/sub1.fb2"
+                writeFile(sub1_fb2, '<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>Чистый текст.</p><p>* * *</p></section></body></FictionBook>')
+                ui.document = { file = sub1_fb2, is_fb2 = true }
+                reloads = 0
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                check(reloads == 1 and readFile(sub1_fb2):find("<subtitle>***</subtitle>", 1, true) ~= nil,
+                    "Prettify FB2 converts single *** subtitle when typography is already clean")
+                check(state.shown_widgets[#state.shown_widgets].text == "Converted 1 subtitle",
+                    "singular subtitle-only toast")
+
+                local sub2_fb2 = tmp_dir .. "/sub2.fb2"
+                writeFile(sub2_fb2, '<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>***</p><p>*' .. NBSP .. '*' .. NBSP .. '*</p></section></body></FictionBook>')
+                ui.document = { file = sub2_fb2, is_fb2 = true }
+                reloads = 0
+                prettify_item.callback()
+                state.shown_widgets[#state.shown_widgets].ok_callback()
+                check(reloads == 1, "Prettify FB2 converts multiple *** subtitles when typography is already clean")
+                check(state.shown_widgets[#state.shown_widgets].text == "Converted 2 subtitles",
+                    "plural subtitle-only toast")
             end)
             os.rename = saved_rename
             if not ok_zip then
