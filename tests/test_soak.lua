@@ -233,13 +233,12 @@ function M.run(cycles)
         dogear:updateDogearOffset()
 
         -- Page turns exercising header text caching, progress bar, chapter markers, and mem_usage
-        local noop_bb = { paintRect = function() end }
         for turn = 1, turns_per_book do
             local p = ((i * 7 + turn) % 100) + 1
             view.state.page = p
             view.ui.view.footer.pageno = p
             view.ui.view.footer.percent_finished = p / 100
-            view:paintTo(noop_bb, 0, 0)
+            view:paintTo(nil, 0, 0)
         end
 
         -- Global font size load and auto-save
