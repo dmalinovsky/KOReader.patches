@@ -1018,7 +1018,7 @@ function M.run()
                 and #state.sleep_durations == 1 and state.sleep_durations[1] == 1
                 and hasInkviewCall(state, "NetConnect"),
                 "powers radio, starts netagent net on detached, sleeps 1s, and connects")
-            check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app >/dev/null 2>&1", true), "executes send_to_pb.app")
+            check(hasExecCall(state, "/ebrmain/bin/send_to_pb.app", true), "executes send_to_pb.app")
             check(hasExecCall(state, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
                 and hasInkviewCall(state, "WiFiPower", 0)
                 and state.wifi_disable_calls == 0
@@ -1135,6 +1135,89 @@ function M.run()
             local ok_throw = pcall(mocks.advanceTime, 0)
             check(not ok_throw and nm_throw.turnOffWifi == orig_turn_off,
                 "restores NetworkMgr.turnOffWifi even if disableWifi raises")
+        end
+
+        -- 9f. DNS-first readiness polling, missing/commented resolv.conf, route timeout, and teardown on error
+        do
+            -- Delayed DNS + delayed route: must NOT call isConnected() while DNS is absent
+            local state_delay, fm_delay = setupPatch({
+                wifi_on = false,
+                wifi_connected = false,
+                resolv_conf = function(n)
+                    return n >= 3 and "nameserver 1.1.1.1\n" or false
+                end,
+                route_ready_after = 3,
+            })
+            fm_delay.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
+            check(state_delay.resolv_conf_reads == 4
+                and state_delay.is_connected_calls == 3
+                and #state_delay.sleep_durations == 4
+                and state_delay.sleep_durations[1] == 1
+                and state_delay.sleep_durations[2] == 0.2
+                and state_delay.sleep_durations[3] == 0.2
+                and state_delay.sleep_durations[4] == 0.2,
+                "waits for active nameserver before calling isConnected() and polls route at 0.2s")
+            check(hasExecCall(state_delay, "/ebrmain/bin/send_to_pb.app", true)
+                and state_delay.shown_widgets[#state_delay.shown_widgets].text == "Send-to-PocketBook sync succeeded",
+                "runs send_to_pb.app once DNS and route are ready")
+
+            -- Missing /etc/resolv.conf times out cleanly without calling isConnected() after NetConnect
+            local state_missing, fm_missing = setupPatch({
+                wifi_on = false,
+                wifi_connected = false,
+                resolv_conf = false,
+            })
+            fm_missing.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
+            check(state_missing.is_connected_calls == 1
+                and #state_missing.sleep_durations == 26
+                and not hasExecCall(state_missing, "send_to_pb.app")
+                and hasExecCall(state_missing, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state_missing, "WiFiPower", 0)
+                and state_missing.shown_widgets[#state_missing.shown_widgets].text == "Failed to connect to Wi-Fi",
+                "missing /etc/resolv.conf does not latch isConnected(), skips sync, and powers off Wi-Fi")
+
+            -- Commented and malformed nameserver lines are rejected
+            local state_cmt, fm_cmt = setupPatch({
+                wifi_on = false,
+                wifi_connected = false,
+                resolv_conf = "# nameserver 1.1.1.1\n; nameserver 8.8.8.8\nnameserver\n9.9.9.9\n",
+            })
+            fm_cmt.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
+            check(state_cmt.is_connected_calls == 1
+                and #state_cmt.sleep_durations == 26
+                and not hasExecCall(state_cmt, "send_to_pb.app")
+                and state_cmt.shown_widgets[#state_cmt.shown_widgets].text == "Failed to connect to Wi-Fi",
+                "ignores commented and malformed nameserver lines in /etc/resolv.conf")
+
+            -- Valid DNS but route never comes up times out and tears down Wi-Fi
+            local state_to, fm_to = setupPatch({
+                wifi_on = false,
+                wifi_connected = false,
+                resolv_conf = "nameserver 1.1.1.1\n",
+                route_ready_after = 999,
+            })
+            fm_to.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
+            check(#state_to.sleep_durations == 26
+                and not hasExecCall(state_to, "send_to_pb.app")
+                and hasExecCall(state_to, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state_to, "WiFiPower", 0)
+                and state_to.shown_widgets[#state_to.shown_widgets].text == "Failed to connect to Wi-Fi",
+                "skips send_to_pb.app, powers off Wi-Fi, and reports Wi-Fi failure on route timeout")
+
+            -- Unexpected error after WiFiPower(1) still tears down Wi-Fi and closes status banner
+            local state_err, fm_err = setupPatch({ wifi_on = false, wifi_connected = false })
+            require("ffi/inkview").NetConnect = function() error("netconnect boom") end
+            fm_err.menu_items.pb_send_to_pocketbook_sync.callback()
+            mocks.advanceTime(0)
+            check(hasExecCall(state_err, "/ebrmain/bin/netagent net off >/dev/null 2>&1", true)
+                and hasInkviewCall(state_err, "WiFiPower", 0)
+                and #state_err.closed_widgets == 1
+                and state_err.shown_widgets[#state_err.shown_widgets].text == "Failed to connect to Wi-Fi",
+                "unexpected error after WiFiPower(1) still powers off Wi-Fi and closes status banner")
         end
     end
 

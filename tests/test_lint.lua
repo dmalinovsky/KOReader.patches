@@ -85,6 +85,7 @@ function M.run()
         if name == "2-pb-send-to-pocketbook.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")
+            check(package.loaded["logger"] == nil, name .. " must not eagerly require logger at load time")
         elseif name == "2-pb-patch-sync.lua" then
             check(package.loaded["dispatcher"] == nil, name .. " must not eagerly require dispatcher at load time")
             check(package.loaded["ui/network/manager"] == nil, name .. " must not eagerly require ui/network/manager at load time")

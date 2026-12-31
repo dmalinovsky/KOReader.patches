@@ -51,6 +51,52 @@ os.execute = function(cmd)
     return 0
 end
 
+local orig_io_open = io.open
+io.open = function(path, mode)
+    if path == "/etc/resolv.conf" and M.state then
+        M.state.resolv_conf_reads = M.state.resolv_conf_reads + 1
+        local rc = M.state.resolv_conf
+        if type(rc) == "function" then
+            rc = rc(M.state.resolv_conf_reads)
+        end
+        if not rc then
+            return nil, "No such file or directory"
+        end
+        local data = rc
+        return {
+            lines = function()
+                local pos = 1
+                local len = #data
+                return function()
+                    if pos > len then
+                        return nil
+                    end
+                    local nl = data:find("\n", pos, true)
+                    if not nl then
+                        local line = data:sub(pos)
+                        pos = len + 1
+                        return line
+                    end
+                    local line = data:sub(pos, nl - 1)
+                    if line:sub(-1) == "\r" then
+                        line = line:sub(1, -2)
+                    end
+                    pos = nl + 1
+                    return line
+                end
+            end,
+            read = function(_, fmt)
+                if fmt == "*a" then
+                    return data
+                end
+                return nil
+            end,
+            close = function() end,
+        }
+    end
+    return orig_io_open(path, mode)
+end
+
 local function getRepoRoot()
     local src = debug.getinfo(1, "S").source or ""
     if src:sub(1, 1) == "@" then
@@ -289,6 +335,8 @@ function M.reset(opts)
         http_responses = opts.http_responses or {},
         route_ready_after = opts.route_ready_after,
         is_connected_calls = 0,
+        resolv_conf = opts.resolv_conf == nil and "nameserver 192.168.1.1\n" or opts.resolv_conf,
+        resolv_conf_reads = 0,
         counts = {
             text_new = 0,
             text_free = 0,
