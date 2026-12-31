@@ -14,6 +14,7 @@ local mocks = require("tests.mocks")
 local M = {}
 
 local PATCH_FILES = {
+    "2-auto-kerning-by-script.lua",
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
     "2-fb2-prettify.lua",
@@ -203,8 +204,33 @@ function M.run(cycles)
                 end,
             },
         }
+        local mode_cycle = i % 3
+        local kerning_doc = {
+            getTextFromXPointer = function(_, xp)
+                if mode_cycle == 0 and xp == "/FictionBook/body/section[1]/p[1]" then
+                    return "Привет мир, это тест автокернинга для кириллицы."
+                elseif mode_cycle == 1 and xp == "/body/DocFragment[1]/body" then
+                    return "Hello world, this is an English EPUB sample."
+                end
+                return nil
+            end,
+            setFontKerning = function() end,
+            getProps = function() return {} end,
+        }
+        local book_config = {
+            readSetting = function(_, k)
+                if k == "copt_font_kerning" and mode_cycle == 2 then
+                    return 2
+                end
+                return nil
+            end,
+        }
         local rf = {
-            configurable = { font_size = 20 + ((i - 1) % 5) },
+            configurable = {
+                font_size = 20 + ((i - 1) % 5),
+                font_kerning = 3,
+            },
+            ui = { document = kerning_doc },
         }
 
         weak_refs[doc] = true
@@ -214,6 +240,8 @@ function M.run(cycles)
         weak_refs[fm_menu] = true
         weak_refs[hl] = true
         weak_refs[hyph_inst] = true
+        weak_refs[kerning_doc] = true
+        weak_refs[book_config] = true
         weak_refs[rf] = true
 
         local listener_idx = #state.listeners + 1
@@ -241,8 +269,9 @@ function M.run(cycles)
             view:paintTo(nil, 0, 0)
         end
 
-        -- Global font size load and auto-save
+        -- Global font size load and auto-save, plus first-open kerning detection
         ReaderFont.onReadSettings(rf, {})
+        ReaderFont.onPreRenderDocument(rf, book_config)
         ReaderFont.onSetFontSize(rf, 20 + (i % 5))
 
         -- Sticky-keys filter: normal press -> rapid duplicate + repeat + release -> touch bypass

@@ -1,6 +1,7 @@
 local mocks = require("tests.mocks")
 
 local EXPECTED_PATCHES = {
+    "2-auto-kerning-by-script.lua",
     "2-auto-save-font-size.lua",
     "2-disable-sticky-keys.lua",
     "2-fb2-prettify.lua",

@@ -3058,7 +3058,232 @@ function M.run()
         end
     end
 
-    print(string.format("[PASS] test_patches: %d assertions passed across all 14 patches", passed))
+    -- 17. 2-auto-kerning-by-script.lua
+    do
+        local function makeMockEnv(opts)
+            mocks.reset()
+            local ReaderFont = require("apps/reader/modules/readerfont")
+            local chained_called = 0
+            local chained_ret = opts.chained_ret
+            if opts.with_orig_handler then
+                ReaderFont.onPreRenderDocument = function(_, cfg)
+                    chained_called = chained_called + 1
+                    return chained_ret
+                end
+            end
+            mocks.loadPatch("2-auto-kerning-by-script.lua")
+
+            local xp_calls = 0
+            local xp_seen = {}
+            local kerning_calls = {}
+            local nodes = opts.nodes or {}
+            local doc = {
+                getTextFromXPointer = function(_, xp)
+                    xp_calls = xp_calls + 1
+                    xp_seen[xp] = true
+                    return nodes[xp]
+                end,
+                setFontKerning = function(_, mode)
+                    table.insert(kerning_calls, mode)
+                end,
+                getProps = function()
+                    return opts.props or {}
+                end,
+            }
+            local rf = {
+                configurable = { font_kerning = opts.default_kerning or 3 },
+                ui = { document = doc },
+            }
+            local saved = opts.saved_kerning
+            local config = {
+                readSetting = function(_, k)
+                    if k == "copt_font_kerning" then
+                        return saved
+                    end
+                    return nil
+                end,
+            }
+            local ret = ReaderFont.onPreRenderDocument(rf, config)
+            return {
+                kerning = rf.configurable.font_kerning,
+                kerning_calls = kerning_calls,
+                xp_calls = xp_calls,
+                xp_seen = xp_seen,
+                ret = ret,
+                chained_called = chained_called,
+            }
+        end
+
+        local ru_text = string.rep("Привет мир ", 30)
+        local en_text = string.rep("Hello world ", 30)
+
+        -- 17a. Russian FB2 -> Good (2)
+        local r = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/FictionBook/body/section[1]/p[1]"] = ru_text,
+            },
+        })
+        check(r.kerning == 2 and #r.kerning_calls == 1 and r.kerning_calls[1] == 2 and r.ret == nil,
+            "auto-kerning: Russian FB2 sets Good (2) and does not consume event")
+
+        -- 17b. Minor English words stay Good; skipped chars (guillemets, NBSP, em-dash, x/div, CJK punct, combining stress) do not tip balance
+        local r_mixed = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/FictionBook/body/section[1]/p[1]"] = "Привет мир OK",
+            },
+        })
+        check(r_mixed.kerning == 2, "auto-kerning: Russian FB2 with minor English words stays Good (2)")
+
+        local r_skip = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/body/DocFragment[1]/body/p[1]"] = "\194\171\194\160\226\128\148\194\187 \195\151 \195\183 \227\128\130\227\128\131 А\204\129",
+            },
+        })
+        check(r_skip.kerning == 2,
+            "auto-kerning: guillemets, NBSP, em-dash, x/div, CJK punct, and combining stress mark are skipped")
+
+        -- 17c. Part->Chapter FB2 with English epigraph chapter (>200 letters) and 2 Russian chapters -> Good (2)
+        -- Also verifies direct part numeral <p>I</p> on section[1] does not block descent into nested chapters.
+        local r_nested = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/FictionBook/body/section[1]/p[1]"] = "I",
+                ["/FictionBook/body/section[1]/section[1]/p[1]"] = string.rep("English epigraph text ", 30),
+                ["/FictionBook/body/section[1]/section[2]/p[1]"] = ru_text,
+                ["/FictionBook/body/section[1]/section[3]/p[1]"] = ru_text,
+            },
+        })
+        check(r_nested.kerning == 2,
+            "auto-kerning: nested FB2 descends past part numeral and caps English epigraph chapter")
+
+        -- 17d. Russian EPUB with bodyless cover, 650-letter English copyright (uncapped > 540 RU), and Russian chapters -> Good (2)
+        -- Verifies paragraph-first probing avoids extracting full DocFragment[f]/body nodes.
+        local r_epub_ru = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/body/DocFragment[1]"] = "",
+                ["/body/DocFragment[2]/body/p[1]"] = string.rep("Copyright all rights reserved ", 25),
+                ["/body/DocFragment[3]/body/p[1]"] = ru_text,
+                ["/body/DocFragment[4]/body/p[1]"] = ru_text,
+            },
+        })
+        check(r_epub_ru.kerning == 2 and not r_epub_ru.xp_seen["/body/DocFragment[2]/body"],
+            "auto-kerning: Russian EPUB skips bodyless fragment, probes paragraphs first, and caps copyright fragment")
+
+        -- 17e. English EPUB with 665-letter Russian epigraph (uncapped > 600 EN) and English chapters -> Best (3)
+        local r_epub_en = makeMockEnv({
+            default_kerning = 2,
+            nodes = {
+                ["/body/DocFragment[1]/body/p[1]"] = string.rep("Русский эпиграф текст ", 35),
+                ["/body/DocFragment[2]/body/p[1]"] = en_text,
+                ["/body/DocFragment[3]/body/p[1]"] = en_text,
+            },
+        })
+        check(r_epub_en.kerning == 3 and #r_epub_en.kerning_calls == 1 and r_epub_en.kerning_calls[1] == 3,
+            "auto-kerning: English EPUB caps Russian epigraph so English chapters win")
+
+        -- 17f. Discriminating non-Cyrillic script checks (paired with smaller Cyrillic prefix so dropping count flips 3 -> 2)
+        for _, sample in ipairs({
+            { name = "Short English", text = "АА Short English article." },
+            { name = "Arabic", text = "ААААА مرحبا بالعالم" },
+            { name = "CJK", text = "ААА これは日本語です" },
+            { name = "Hiragana U+3040 boundary", text = "А \227\129\128\227\129\129" },
+            { name = "Accented Latin", text = "АА caf\195\169" },
+            { name = "Exact tie", text = "АА ab" },
+            { name = "Empty", text = "" },
+        }) do
+            local r_other = makeMockEnv({
+                default_kerning = 2,
+                nodes = {
+                    ["/body/DocFragment[1]/body"] = sample.text,
+                },
+            })
+            check(r_other.kerning == 3, "auto-kerning: " .. sample.name .. " sets Best (3)")
+        end
+
+        -- 17g. Cyrillic Supplement (U+0500), truncated 2-/3-byte UTF-8, and 4-byte emoji
+        for _, sample in ipairs({
+            { name = "Cyrillic Supplement U+0500", text = "\212\128" },
+            { name = "Truncated 3-byte UTF-8 and emoji", text = "А \240\159\152\128 \224\160" },
+            { name = "Truncated 2-byte UTF-8", text = "А \208" },
+        }) do
+            local r_cyr = makeMockEnv({
+                default_kerning = 3,
+                nodes = {
+                    ["/body/DocFragment[1]/body/p[1]"] = sample.text,
+                },
+            })
+            check(r_cyr.kerning == 2, "auto-kerning: " .. sample.name .. " stays Good (2)")
+        end
+
+        -- 17h. FB2 poetry section fallback, HTML/MOBI fallback, flat TXT fallback, and getProps fallback
+        local r_poem = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/FictionBook/body/section[1]"] = ru_text,
+            },
+        })
+        check(r_poem.kerning == 2, "auto-kerning: FB2 poetry-only section fallback detects Cyrillic")
+
+        local r_html = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/html/body"] = ru_text,
+            },
+        })
+        check(r_html.kerning == 2, "auto-kerning: div-wrapped /html/body fallback detects Cyrillic")
+
+        local r_txt = makeMockEnv({
+            default_kerning = 3,
+            nodes = {
+                ["/FictionBook/body/p[1]"] = ru_text,
+            },
+        })
+        check(r_txt.kerning == 2, "auto-kerning: flat /FictionBook/body/p[1] TXT fallback detects Cyrillic")
+
+        local r_props_ru = makeMockEnv({
+            default_kerning = 3,
+            props = { title = "Война и мир" },
+        })
+        check(r_props_ru.kerning == 2, "auto-kerning: empty DOM falls back to Cyrillic title metadata")
+
+        local r_props_empty = makeMockEnv({
+            default_kerning = 2,
+            props = {},
+        })
+        check(r_props_empty.kerning == 3, "auto-kerning: empty DOM and empty metadata defaults to Best (3)")
+
+        -- 17i. Saved copt_font_kerning skips detection completely (including 0 = Off and manual override)
+        for _, saved_val in ipairs({ 0, 3 }) do
+            local r_saved = makeMockEnv({
+                default_kerning = saved_val,
+                saved_kerning = saved_val,
+                nodes = {
+                    ["/FictionBook/body/section[1]/p[1]"] = ru_text,
+                },
+            })
+            check(r_saved.kerning == saved_val and r_saved.xp_calls == 0 and #r_saved.kerning_calls == 0,
+                "auto-kerning: saved copt_font_kerning=" .. saved_val .. " skips DOM probing")
+        end
+
+        -- 17j. Matching default skips redundant setFontKerning; existing onPreRenderDocument is chained
+        local r_noop = makeMockEnv({
+            default_kerning = 2,
+            with_orig_handler = true,
+            chained_ret = false,
+            nodes = {
+                ["/FictionBook/body/section[1]/p[1]"] = ru_text,
+            },
+        })
+        check(r_noop.kerning == 2 and #r_noop.kerning_calls == 0
+            and r_noop.chained_called == 1 and r_noop.ret == false,
+            "auto-kerning: skips redundant setFontKerning and chains previous handler")
+    end
+
+    print(string.format("[PASS] test_patches: %d assertions passed across all 15 patches", passed))
 end
 
 return M

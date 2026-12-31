@@ -1,6 +1,10 @@
 # KOReader.patches
 The patches I've created for [KOReader](https://koreader.rocks/).
 
+## [2-auto-kerning-by-script.lua](2-auto-kerning-by-script.lua)
+
+Sets Font Kerning on a reflowable book's first open (when no `copt_font_kerning` setting is saved yet) by sampling body text before rendering. Cyrillic-majority books get **Good** (`2`); English and all other scripts get **Best** (`3`). Manual per-book changes persist, and later opens skip detection.
+
 ## [2-auto-save-font-size.lua](2-auto-save-font-size.lua)
 
 Keeps the CREngine font size global across all reflowable books (EPUB, FB2, MOBI, DOCX, HTML, TXT), similar to PBReader. Any font size change updates KOReader's `copt_font_size` setting, and opening any book (new or previously opened) applies that saved font size before rendering.
