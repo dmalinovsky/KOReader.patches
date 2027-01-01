@@ -47,6 +47,8 @@ local function clearMockLogs(state)
     state.fm_open_calls = {}
     state.reader_show_calls = {}
     state.sleep_durations = {}
+    state.http_requests = {}
+    state.restart_prompts = {}
 end
 
 local function gcAndMemKB()
@@ -56,6 +58,37 @@ local function gcAndMemKB()
     collectgarbage("collect")
     collectgarbage("collect")
     return collectgarbage("count")
+end
+
+local function getProcessRssKB()
+    local f = io.open("/proc/self/statm", "r")
+    if not f then
+        return nil
+    end
+    local _, rss_pages = f:read("*number", "*number")
+    f:close()
+    return rss_pages and (rss_pages * 4) or nil
+end
+
+local function findUpvalue(fn, target_name)
+    for i = 1, 32 do
+        local name, val = debug.getupvalue(fn, i)
+        if not name then
+            return nil
+        end
+        if name == target_name then
+            return val
+        end
+    end
+    return nil
+end
+
+local function getColorScratchState(screen_close_fn)
+    local free_fn = findUpvalue(screen_close_fn, "_freeScratchBuffer")
+    if not free_fn then
+        error("SOAK FAIL: could not locate _freeScratchBuffer upvalue on Screen.close", 2)
+    end
+    return findUpvalue(free_fn, "scratch_ptr"), findUpvalue(free_fn, "scratch_size")
 end
 
 function M.run(cycles)
@@ -78,8 +111,24 @@ function M.run(cycles)
 
     local soak_tmp_dir = mocks.makeTempDir()
     local ok_soak, err_soak = pcall(function()
+    local soak_patches_dir = soak_tmp_dir .. "/patches"
+    local soak_patch_src = "local x = 1\n"
+    local patch_sync_url = "https://api.github.com/repos/dmalinovsky/KOReader.patches/contents?ref=main"
+    local patch_sync_manifest = string.format(
+        '[{"type":"file","name":"2-test.lua","size":%d,"sha":"%s","download_url":"https://raw.example/2-test.lua"}]',
+        #soak_patch_src,
+        mocks.sha1("blob " .. #soak_patch_src .. "\0" .. soak_patch_src)
+    )
+    local plain_pdf = soak_tmp_dir .. "/soak_plain.pdf"
+    local drm_pdf = soak_tmp_dir .. "/soak_drm.pdf"
+
     local state = mocks.reset({
         data_dir = soak_tmp_dir,
+        patches_dir = soak_patches_dir,
+        real_fs_dir = soak_tmp_dir,
+        http_responses = {
+            [patch_sync_url] = { body = patch_sync_manifest },
+        },
         bpp = 3,
         w = 260,
         h = 260,
@@ -93,22 +142,43 @@ function M.run(cycles)
                 items = {
                     "title",
                     "author",
+                    "chapter",
                     "spacer",
                     "mem_usage",
                     "frontlight",
+                    "frontlight_warmth",
+                    "bookmark_count",
                     "battery",
                     "wifi",
                     "time",
                     "page_progress",
+                    "pages_left_book",
+                    "pages_left",
+                    "chapter_progress",
+                    "book_time_to_read",
+                    "chapter_time_to_read",
                     "percentage",
                 },
                 show_progress_bar = true,
                 progress_bar_height = 4,
+                progress_bar_mode = "book",
                 chapter_markers = "main",
                 title_max_width = 30,
             },
         },
     })
+
+    local lfs = require("libs/libkoreader-lfs")
+    assert(lfs.mkdir(soak_patches_dir))
+    local spf = assert(io.open(soak_patches_dir .. "/2-test.lua", "wb"))
+    spf:write(soak_patch_src)
+    spf:close()
+    local ppf = assert(io.open(plain_pdf, "wb"))
+    ppf:write("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
+    ppf:close()
+    local dpf = assert(io.open(drm_pdf, "wb"))
+    dpf:write("%PDF-1.4\n/Encrypt 2 0 R /Filter /EBX_HANDLER\n%%EOF\n")
+    dpf:close()
 
     for _, patch in ipairs(PATCH_FILES) do
         mocks.loadPatch(patch)
@@ -135,6 +205,9 @@ function M.run(cycles)
     local fm_menu_order = require("ui/elements/filemanager_menu_order")
     state.files[soak_tmp_dir .. "/bin/fbc"] = "file"
     state.files[soak_tmp_dir .. "/bin/fbc.yaml"] = "file"
+    local hdr_settings = G_reader_settings:readSetting("custom_header")
+    local render_requests = 0
+    local max_scratch_bytes = Screen.full_bb.h * Screen.full_bb.stride
 
     -- Track every closed per-book object with weak keys + immediate boolean values
     -- so entries stay alive iff the object itself is still referenced.
@@ -147,8 +220,12 @@ function M.run(cycles)
             { depth = 1, page = 25 },
             { depth = 1, page = 50 },
         }
+        hdr_settings.progress_bar_mode = (i % 2 == 0) and "chapter" or "book"
+        hdr_settings.chapter_markers = (i % 2 == 0) and "all" or "main"
+
         local doc = {
             getPageCount = function() return 100 end,
+            getTotalPagesLeft = function(_, p) return 100 - p end,
             getToc = function()
                 state.counts.get_toc = state.counts.get_toc + 1
                 return toc
@@ -167,6 +244,12 @@ function M.run(cycles)
                 },
                 doc_settings = { data = { doc_pages = 100 } },
                 document = doc,
+                statistics = {
+                    getTimeForPages = function(_, n) return n .. "m" end,
+                },
+                annotation = {
+                    getNumberOfAnnotations = function() return i % 5 end,
+                },
                 toc = {
                     toc = nil,
                     fillToc = function(self)
@@ -194,11 +277,20 @@ function M.run(cycles)
         function hl:addToHighlightDialog(k, fn)
             self._highlight_buttons[k] = fn
         end
+        local hyph_doc = {
+            _document = {
+                requestRender = function()
+                    render_requests = render_requests + 1
+                end,
+            },
+        }
+        weak_refs[hyph_doc] = true
         local hyph_inst = {
             isAvailable = ReaderUserHyph.isAvailable,
             getDictionaryPath = ReaderUserHyph.getDictionaryPath,
             loadDictionary = ReaderUserHyph.loadDictionary,
             ui = {
+                document = hyph_doc,
                 handleEvent = function(_, ev)
                     table.insert(state.events_handled, ev)
                 end,
@@ -384,7 +476,13 @@ function M.run(cycles)
 
             local soak_fb2 = soak_tmp_dir .. "/soak_pretty_" .. i .. ".fb2"
             local pf = assert(io.open(soak_fb2, "wb"))
-            pf:write('<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section><p>- "O\'Brian" - сказал он...</p></section></body></FictionBook>')
+            pf:write('<?xml version="1.0" encoding="utf-8"?><FictionBook><body><section>'
+                .. '<p>- "O\'Brian" - сказал он...</p>'
+                .. '<p><emphasis>Он сказал:</emphasis> «Привет, «<strong>мир</strong>»!»</p>'
+                .. '<p>***</p>'
+                .. '</section></body>'
+                .. '<binary id="img1" content-type="image/jpeg">AAAA</binary>'
+                .. '</FictionBook>')
             pf:close()
             local saved_menu_ui = menu.ui
             menu.ui = {
@@ -403,13 +501,21 @@ function M.run(cycles)
             local rf_pretty = assert(io.open(soak_fb2, "rb"))
             local pretty_out = rf_pretty:read("*a")
             rf_pretty:close()
-            check(pretty_out:find("\226\128\148\194\160\194\171O\226\128\153Brian\194\187\194\160\226\128\148 сказал он\226\128\166", 1, true) ~= nil,
-                "soak expected Prettify FB2 output")
+            check(pretty_out:find("\226\128\148\194\160\194\171O\226\128\153Brian\194\187\194\160\226\128\148 сказал он\226\128\166", 1, true) ~= nil
+                and pretty_out:find("<subtitle>***</subtitle>", 1, true) ~= nil
+                and pretty_out:find('<binary id="img1" content-type="image/jpeg">AAAA</binary>', 1, true) ~= nil,
+                "soak expected Prettify FB2 output with subtitle conversion and untouched binary")
             os.remove(soak_fb2)
             menu.ui = saved_menu_ui
+
+            local closed_before_sync = #state.closed_widgets
+            menu:onPBPatchSync()
+            mocks.advanceTime(2.0)
+            check(state.wifi_on == false and #state.closed_widgets > closed_before_sync,
+                "soak expected patch-sync to power Wi-Fi off and close status message")
         end
 
-        -- Exercise 2-pb-open-drm-native.lua EPUB archive scan, .acsm open, and onResume refresh
+        -- Exercise 2-pb-open-drm-native.lua EPUB archive scan, PDF DRM scan, .acsm open, and onResume refresh
         local fm_inst = setmetatable({
             onRefresh = function() state.counts.fm_refresh = state.counts.fm_refresh + 1 end,
         }, { __index = FileManager })
@@ -422,6 +528,10 @@ function M.run(cycles)
         filemanagerutil.openFile(fm_inst, plain_epub)
         filemanagerutil.openFile(fm_inst, drm_epub)
         filemanagerutil.openFile(fm_inst, "/tmp/soak_loan_" .. i .. ".acsm")
+        if i % 10 == 0 then
+            filemanagerutil.openFile(fm_inst, plain_pdf)
+            filemanagerutil.openFile(fm_inst, drm_pdf)
+        end
         fm_inst:onResume()
         state.archives[plain_epub] = nil
         state.archives[drm_epub] = nil
@@ -453,12 +563,19 @@ function M.run(cycles)
         weak_refs[lm_unopened] = true
         weak_refs[lm_opened] = true
 
-        -- Color-ratio refresh: pure B&W partial + colored (>7.5%) full
+        -- Color-ratio refresh: pure B&W partial, small colored partial, sub-7.5% colored UI band, and colored (>7.5%) full
         ffi.fill(Screen.full_bb.data, Screen.full_bb.stride * Screen.full_bb.h, 0xCC)
         Screen.panel_has_color = false
         Screen:refreshPartialImp(0, 0, 260, 260, false)
 
         mocks.setPixelRGB(Screen.full_bb, 0, 0, 220, 40, 20)
+        Screen.panel_has_color = false
+        Screen:refreshPartialImp(0, 0, 260, 64, false)
+
+        mocks.setPixelRGB(Screen.full_bb, 0, 96, 220, 40, 20)
+        Screen.panel_has_color = false
+        Screen:refreshUIImp(0, 0, 260, 128, false)
+
         mocks.setPixelRGB(Screen.full_bb, 32, 0, 220, 40, 20)
         mocks.setPixelRGB(Screen.full_bb, 64, 0, 220, 40, 20)
         mocks.setPixelRGB(Screen.full_bb, 96, 0, 220, 40, 20)
@@ -466,6 +583,15 @@ function M.run(cycles)
         mocks.setPixelRGB(Screen.full_bb, 160, 0, 220, 40, 20)
         Screen.panel_has_color = false
         Screen:refreshFullImp(0, 0, 260, 260, false)
+        local sc_ptr, sc_size = getColorScratchState(Screen.close)
+        check(sc_ptr ~= nil and sc_size > 0 and sc_size <= max_scratch_bytes,
+            "soak expected bounded color scratch buffer after colored refresh")
+
+        if i % 10 == 3 then
+            UIManager:broadcastEvent(Event:new("NetworkConnected"))
+        elseif i % 10 == 7 then
+            UIManager:broadcastEvent(Event:new("NetworkDisconnected"))
+        end
 
         if i % 5 == 0 then
             state.boot_offset_us = state.boot_offset_us + 61000000
@@ -475,6 +601,9 @@ function M.run(cycles)
 
         if i % 10 == 0 then
             powerd:beforeSuspend()
+            local susp_ptr, susp_size = getColorScratchState(Screen.close)
+            check(susp_ptr == nil and susp_size == 0,
+                "soak expected color scratch buffer freed on beforeSuspend")
             powerd:afterResume()
         end
 
@@ -494,11 +623,13 @@ function M.run(cycles)
         runBookCycle(i)
     end
     local mid_kb = gcAndMemKB()
+    local mid_rss_kb = getProcessRssKB()
 
     for i = warmup + half + 1, warmup + cycles do
         runBookCycle(i)
     end
     local end_kb = gcAndMemKB()
+    local end_rss_kb = getProcessRssKB()
 
     local retained = 0
     for _ in pairs(weak_refs) do
@@ -506,6 +637,7 @@ function M.run(cycles)
     end
 
     local steady_delta_kb = end_kb - mid_kb
+    local rss_delta_kb = (mid_rss_kb and end_rss_kb) and (end_rss_kb - mid_rss_kb) or nil
     local net_text = state.counts.text_new - state.counts.text_free
     local net_pb = state.counts.pb_new - state.counts.pb_free
     local tasks_before_shutdown = #state.tasks
@@ -514,6 +646,12 @@ function M.run(cycles)
     check(steady_delta_kb < 32,
         string.format("steady-state Lua heap grew %.2f KiB (warmup=%.2f, mid=%.2f, end=%.2f)",
             steady_delta_kb, warmup_kb, mid_kb, end_kb))
+    if rss_delta_kb then
+        check(rss_delta_kb < 4096,
+            string.format("steady-state process RSS grew %d KiB (mid=%d, end=%d)",
+                rss_delta_kb, mid_rss_kb, end_rss_kb))
+    end
+    check(render_requests > 0, "expected reload-book-on-hyphen-change to call requestRender()")
     check(net_text == 0, string.format("net live TextWidgets=%d (new=%d, free=%d)",
         net_text, state.counts.text_new, state.counts.text_free))
     check(net_pb == 0, string.format("net live ProgressWidgets=%d (new=%d, free=%d)",
@@ -540,14 +678,18 @@ function M.run(cycles)
     -- Shutdown cleanup check
     powerd:beforeSuspend()
     Screen:close()
+    local end_ptr, end_size = getColorScratchState(Screen.close)
+    check(end_ptr == nil and end_size == 0,
+        "soak expected color scratch buffer freed on Screen:close")
     UIManager:quit()
     check(#state.tasks == 0, string.format("expected 0 active timers after beforeSuspend, got %d", #state.tasks))
 
     local elapsed_s = os.clock() - t_start
     local total_turns = cycles * turns_per_book
+    local rss_str = rss_delta_kb and string.format("rss=%+d KiB", rss_delta_kb) or "rss=n/a"
     print(string.format(
-        "[PASS] test_soak: %d books (%d turns) | heap=%.2f->%.2f KiB (delta=%+.2f KiB) | retained=%d | live_widgets=%d | tasks=%d | %.3fs",
-        cycles, total_turns, mid_kb, end_kb, steady_delta_kb, retained, net_text + net_pb, tasks_before_shutdown, elapsed_s
+        "[PASS] test_soak: %d books (%d turns) | heap=%.2f->%.2f KiB (delta=%+.2f KiB) | %s | retained=%d | live_widgets=%d | tasks=%d | %.3fs",
+        cycles, total_turns, mid_kb, end_kb, steady_delta_kb, rss_str, retained, net_text + net_pb, tasks_before_shutdown, elapsed_s
     ))
     end)
     mocks.removeDirRecursive(soak_tmp_dir)

@@ -1121,9 +1121,12 @@ local function prettifyBlockInner(inner)
         end
         if t:find('"', 1, true) or t:find(UTF8_RDQUO, 1, true) or hasNestedGuillemetCandidate(t) then
             PLAIN_SEG.text = t
-            prettifyQuotes(PLAIN_SEGS)
+            local ok, err = pcall(prettifyQuotes, PLAIN_SEGS)
             t = PLAIN_SEG.text
             PLAIN_SEG.text = ""
+            if not ok then
+                error(err, 0)
+            end
         end
         if hasWordContentStr(t) then
             t = normalizeDialogueStart(t, false)

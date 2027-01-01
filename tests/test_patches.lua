@@ -1127,14 +1127,16 @@ function M.run()
             check(state_err.standby_prevent_count == 0 and #state_err.tasks == 0,
                 "closes sync failure toast after timeout")
 
-            local _, fm_throw = setupPatch({ wifi_on = true, wifi_connected = true })
+            local state_throw, fm_throw = setupPatch({ wifi_on = true, wifi_connected = true })
             local nm_throw = require("ui/network/manager")
             local orig_turn_off = nm_throw.turnOffWifi
             nm_throw.disableWifi = function() error("boom") end
             fm_throw.menu_items.pb_send_to_pocketbook_sync.callback()
+            local status_msg = state_throw.shown_widgets[1]
             local ok_throw = pcall(mocks.advanceTime, 0)
-            check(not ok_throw and nm_throw.turnOffWifi == orig_turn_off,
-                "restores NetworkMgr.turnOffWifi even if disableWifi raises")
+            check(not ok_throw and nm_throw.turnOffWifi == orig_turn_off
+                and status_msg ~= nil and state_throw.closed_widgets[1] == status_msg,
+                "restores NetworkMgr.turnOffWifi and closes status_msg even if disableWifi raises")
         end
 
         -- 9f. DNS-first readiness polling, missing/commented resolv.conf, route timeout, and teardown on error
@@ -3050,6 +3052,31 @@ function M.run()
                     and hasInkviewCall(state, "WiFiPower", 0)
                     and state.shown_widgets[#state.shown_widgets].text == "Failed to connect to Wi-Fi",
                     "patch-sync: Wi-Fi connect failure powers radio off and shows failure toast")
+            end
+
+            -- 16g. disableWifi error still closes status_msg and restores NetworkMgr.turnOffWifi
+            do
+                local state = mocks.reset({
+                    wifi_on = true,
+                    wifi_connected = true,
+                    patches_dir = pdir,
+                    real_fs_dir = tmp_dir,
+                    http_responses = {
+                        [MANIFEST_URL] = { body = makeManifestJson({}) },
+                    },
+                })
+                mocks.loadPatch("2-pb-patch-sync.lua")
+                local reader_menu = require("apps/reader/modules/readermenu"):new{ menu_items = {} }
+                reader_menu:setUpdateItemTable()
+                reader_menu:onPBPatchSync()
+                local status_msg = state.shown_widgets[1]
+                local nm = require("ui/network/manager")
+                local orig_turn_off = nm.turnOffWifi
+                nm.disableWifi = function() error("boom") end
+                local ok_throw = pcall(mocks.advanceTime, 0)
+                check(not ok_throw and nm.turnOffWifi == orig_turn_off
+                    and status_msg ~= nil and state.closed_widgets[1] == status_msg,
+                    "patch-sync: closes status_msg and restores turnOffWifi even if disableWifi raises")
             end
         end)
         mocks.removeDirRecursive(tmp_dir)

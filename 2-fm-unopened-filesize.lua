@@ -48,9 +48,12 @@ local function patchCoverBrowser()
                 pending_item = self
             end
         end
-        orig_update(self, ...)
+        local ok, err = pcall(orig_update, self, ...)
         pending_size = nil
         pending_item = nil
+        if not ok then
+            error(err, 0)
+        end
     end
     ListMenuItem.update = wrappedUpdate
 end

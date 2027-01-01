@@ -127,8 +127,11 @@ local function runSync(status_msg)
         connected, ok = false, false
     end
 
-    powerOffWifi(was_connected)
+    local ok_off, off_err = pcall(powerOffWifi, was_connected)
     UIManager:close(status_msg)
+    if not ok_off then
+        error(off_err, 0)
+    end
 
     if ok then
         refreshFileManager()
